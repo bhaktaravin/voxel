@@ -1,0 +1,251 @@
+use std::collections::HashSet;
+
+use glam::{IVec3, Vec3};
+use winit::keyboard::KeyCode;
+
+use crate::{chunk::Block, world::World};
+
+const HALF_WIDTH: f32 = 0.3;
+const HEIGHT: f32 = 1.8;
+const EYE_HEIGHT: f32 = 1.62;
+
+const WALK_SPEED: f32 = 4.5;
+const WALK_SPRINT: f32 = 1.6;
+const FLY_SPEED: f32 = 8.0;
+const FLY_SPRINT: f32 = 3.0;
+
+const GRAVITY: f32 = 28.0;
+const JUMP_SPEED: f32 = 8.4; // about 1.25 blocks high
+const MAX_FALL_SPEED: f32 = 60.0;
+
+/// Slack for float rounding, so a body resting against a block doesn't count as inside it.
+const EPSILON: f32 = 1e-3;
+
+/// A walking (or flying) body: an upright box that can't pass through blocks.
+pub struct Player {
+    /// Centre of the bottom of the box.
+    pub feet: Vec3,
+    pub flying: bool,
+    fall_velocity: f32, // positive = up
+    on_ground: bool,
+}
+
+impl Player {
+    pub fn new(feet: Vec3) -> Self {
+        Self { feet, flying: false, fall_velocity: 0.0, on_ground: false }
+    }
+
+    pub fn eye(&self) -> Vec3 {
+        self.feet + Vec3::Y * EYE_HEIGHT
+    }
+
+    pub fn toggle_flying(&mut self) {
+        self.flying = !self.flying;
+        self.fall_velocity = 0.0;
+        self.on_ground = false;
+    }
+
+    /// Whether the body occupies any part of this block.
+    pub fn overlaps(&self, block: IVec3) -> bool {
+        let (min, max) = self.bounds();
+        let block = block.as_vec3();
+        (min + EPSILON).cmplt(block + 1.0).all() && (max - EPSILON).cmpgt(block).all()
+    }
+
+    /// WASD moves horizontally relative to `yaw`. Space jumps; when flying, Space/Shift move
+    /// straight up/down. Ctrl sprints.
+    pub fn update(&mut self, world: &World, keys: &HashSet<KeyCode>, yaw: f32, dt: f32) {
+        let axis = |plus, minus| keys.contains(&plus) as i32 as f32 - keys.contains(&minus) as i32 as f32;
+        let forward = Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+        let right = forward.cross(Vec3::Y);
+        let walk = forward * axis(KeyCode::KeyW, KeyCode::KeyS) + right * axis(KeyCode::KeyD, KeyCode::KeyA);
+        let sprinting = keys.contains(&KeyCode::ControlLeft);
+
+        let motion = if self.flying {
+            let dir = walk + Vec3::Y * axis(KeyCode::Space, KeyCode::ShiftLeft);
+            dir.normalize_or_zero() * FLY_SPEED * if sprinting { FLY_SPRINT } else { 1.0 } * dt
+        } else {
+            if self.on_ground && keys.contains(&KeyCode::Space) {
+                self.fall_velocity = JUMP_SPEED;
+            }
+            let before = self.fall_velocity;
+            self.fall_velocity = (before - GRAVITY * dt).max(-MAX_FALL_SPEED);
+            // Averaging the two speeds keeps the jump height the same at any frame rate.
+            let vertical = (before + self.fall_velocity) / 2.0;
+            let speed = WALK_SPEED * if sprinting { WALK_SPRINT } else { 1.0 };
+            (walk.normalize_or_zero() * speed + Vec3::Y * vertical) * dt
+        };
+
+        // One axis at a time, so walking into a wall at an angle slides along it.
+        let vertical = self.sweep(world, 1, motion.y);
+        self.feet.y += vertical;
+        for axis in [0, 2] {
+            self.feet[axis] += self.sweep(world, axis, motion[axis]);
+        }
+
+        let blocked = vertical != motion.y;
+        self.on_ground = blocked && motion.y < 0.0;
+        if blocked {
+            self.fall_velocity = 0.0; // landed, or bumped into a ceiling
+        }
+    }
+
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let half = Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH);
+        (self.feet - half, self.feet + half + Vec3::Y * HEIGHT)
+    }
+
+    /// How much of `amount` the body can move along `axis` before touching a solid block.
+    /// Checks every layer of blocks on the way, so no speed is fast enough to skip through one.
+    fn sweep(&self, world: &World, axis: usize, amount: f32) -> f32 {
+        let (min, max) = self.bounds();
+        // Blocks the body spans; `last` is inclusive.
+        let first = (min + EPSILON).floor().as_ivec3();
+        let last = (max - EPSILON).floor().as_ivec3();
+        let layer_is_solid = |layer: i32| {
+            let (mut from, mut to) = (first, last);
+            from[axis] = layer;
+            to[axis] = layer;
+            (from.x..=to.x).any(|x| {
+                (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| world.get(x, y, z) != Block::Air))
+            })
+        };
+
+        if amount > 0.0 {
+            let mut layer = last[axis] + 1;
+            while (layer as f32) < max[axis] + amount {
+                if layer_is_solid(layer) {
+                    return (layer as f32 - max[axis]).max(0.0);
+                }
+                layer += 1;
+            }
+        } else if amount < 0.0 {
+            let mut layer = first[axis] - 1;
+            while (layer + 1) as f32 > min[axis] + amount {
+                if layer_is_solid(layer) {
+                    return ((layer + 1) as f32 - min[axis]).min(0.0);
+                }
+                layer -= 1;
+            }
+        }
+        amount
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 1.0 / 60.0;
+
+    /// A floor whose surface is at y = 10, reaching from -16 to 16.
+    fn floor() -> World {
+        let mut world = World::empty();
+        for x in -16..16 {
+            for z in -16..16 {
+                world.set(IVec3::new(x, 9, z), Block::Stone);
+            }
+        }
+        world
+    }
+
+    fn run(player: &mut Player, world: &World, keys: &[KeyCode], dt: f32, seconds: f32) {
+        let keys = keys.iter().copied().collect();
+        for _ in 0..(seconds / dt).round() as usize {
+            player.update(world, &keys, 0.0, dt);
+        }
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 0.01, "{actual} is not close to {expected}");
+    }
+
+    #[test]
+    fn falls_and_lands_on_the_floor() {
+        let world = floor();
+        for dt in [0.1, DT, 1.0 / 1000.0] {
+            let mut player = Player::new(Vec3::new(-0.5, 60.0, 0.5));
+            run(&mut player, &world, &[], dt, 5.0);
+            assert_near(player.feet.y, 10.0);
+            assert!(player.on_ground);
+        }
+    }
+
+    #[test]
+    fn walls_stop_you_but_let_you_slide() {
+        let mut world = floor();
+        for x in -16..16 {
+            world.set(IVec3::new(x, 11, -5), Block::Stone); // at head height
+        }
+        let mut player = Player::new(Vec3::new(0.0, 10.0, 0.0));
+        // Forward is -z, right is +x.
+        run(&mut player, &world, &[KeyCode::KeyW, KeyCode::KeyD], DT, 3.0);
+        assert_near(player.feet.z, -4.0 + HALF_WIDTH);
+        assert_near(player.feet.x, 3.0 * WALK_SPEED / 2f32.sqrt());
+    }
+
+    #[test]
+    fn jumps_onto_one_block_but_not_two() {
+        for (height, climbs) in [(1, true), (2, false)] {
+            let mut world = floor();
+            for z in -16..-2 {
+                for y in 10..10 + height {
+                    for x in -2..2 {
+                        world.set(IVec3::new(x, y, z), Block::Stone);
+                    }
+                }
+            }
+            let mut player = Player::new(Vec3::new(0.0, 10.0, 0.0));
+            run(&mut player, &world, &[KeyCode::KeyW, KeyCode::Space], DT, 2.0);
+            assert_eq!(player.feet.z < -3.0, climbs);
+        }
+    }
+
+    #[test]
+    fn jump_height_does_not_depend_on_frame_rate() {
+        let world = floor();
+        for dt in [1.0 / 30.0, DT, 1.0 / 240.0] {
+            let mut player = Player::new(Vec3::new(0.5, 10.0, 0.5));
+            run(&mut player, &world, &[], dt, 0.2);
+            let keys = HashSet::from([KeyCode::Space]);
+            let mut top = 0f32;
+            for _ in 0..(0.5 / dt) as usize {
+                player.update(&world, &keys, 0.0, dt);
+                top = top.max(player.feet.y);
+            }
+            assert!((11.24..11.27).contains(&top), "reached {top} with dt {dt}");
+        }
+    }
+
+    #[test]
+    fn low_ceilings_stop_jumps() {
+        let mut world = floor();
+        world.set(IVec3::new(0, 12, 0), Block::Stone);
+        let mut player = Player::new(Vec3::new(0.5, 10.0, 0.5));
+        let keys = HashSet::from([KeyCode::Space]);
+        for _ in 0..120 {
+            player.update(&world, &keys, 0.0, DT);
+            assert!(player.feet.y + HEIGHT <= 12.0 + EPSILON);
+        }
+    }
+
+    #[test]
+    fn flying_hovers_and_still_collides() {
+        let world = floor();
+        let mut player = Player::new(Vec3::new(0.5, 20.0, 0.5));
+        player.toggle_flying();
+        run(&mut player, &world, &[], DT, 1.0);
+        assert_eq!(player.feet.y, 20.0);
+        run(&mut player, &world, &[KeyCode::ShiftLeft, KeyCode::ControlLeft], 0.1, 2.0);
+        assert_near(player.feet.y, 10.0);
+    }
+
+    #[test]
+    fn overlaps_only_the_blocks_it_occupies() {
+        let player = Player::new(Vec3::new(0.5, 10.0, 0.5));
+        for (y, expected) in [(9, false), (10, true), (11, true), (12, false)] {
+            assert_eq!(player.overlaps(IVec3::new(0, y, 0)), expected);
+        }
+        assert!(!player.overlaps(IVec3::new(1, 10, 0)));
+    }
+}

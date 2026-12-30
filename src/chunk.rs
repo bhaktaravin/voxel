@@ -1,4 +1,4 @@
-
+use crate::terrain::Terrain;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Block {
@@ -24,25 +24,14 @@ impl Chunk {
         }
     }
 
-    /// Placeholder terrain: gentle hills of stone, topped with dirt and grass.
-    /// Heights depend only on world position, so neighbouring chunks line up.
-    pub fn hills((cx, cz): (i32, i32)) -> Self {
+    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain.
+    pub fn generate(terrain: &Terrain, (cx, cz): (i32, i32)) -> Self {
         let mut chunk = Self::new();
         for z in 0..DEPTH {
             for x in 0..WIDTH {
-                let wx = (cx * WIDTH as i32 + x as i32) as f32;
-                let wz = (cz * DEPTH as i32 + z as i32) as f32;
-                // Broad hills (up to +-10 blocks) plus smaller bumps (up to +-3).
-                let hills = 5.0 * ((wx * 0.05).sin() + (wz * 0.04).cos());
-                let bumps = 1.5 * ((wx * 0.17 + wz * 0.11).sin() + (wz * 0.19 - wx * 0.07).cos());
-                let top = (20.0 + hills + bumps) as usize;
-                for y in 0..=top {
-                    let block = match top - y {
-                        0 => Block::Grass,
-                        1..=3 => Block::Dirt,
-                        _ => Block::Stone,
-                    };
-                    chunk.set(x, y, z, block);
+                let column = terrain.column(cx * WIDTH as i32 + x as i32, cz * DEPTH as i32 + z as i32);
+                for y in 0..=column.top {
+                    chunk.set(x, y, z, column.block(y));
                 }
             }
         }

@@ -125,7 +125,7 @@ mod tests {
     use glam::Vec3;
 
     fn face_count(chunk: &Chunk) -> usize {
-        let (vertices, indices) = chunk_mesh(&World::generate(0), (0, 0), chunk);
+        let (vertices, indices) = chunk_mesh(&World::generate(0, 0), (0, 0), chunk);
         assert_eq!(vertices.len() / 4, indices.len() / 6);
         indices.len() / 6
     }
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn no_faces_between_neighbouring_chunks() {
-        let world = World::generate(1);
+        let world = World::generate(0, 1);
         for (pos, chunk) in world.chunks() {
             let (vertices, _) = chunk_mesh(&world, pos, chunk);
             // Blocks at the bottom are solid everywhere, so no side face there may lie on

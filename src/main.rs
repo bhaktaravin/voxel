@@ -1,6 +1,8 @@
 mod camera;
 mod mesh;
+mod player;
 mod renderer;
+mod terrain;
 mod chunk; 
 mod world;
 
@@ -10,6 +12,7 @@ use std::{collections::HashSet, sync::Arc, time::Instant};
 use camera::Camera;
 use chunk::Block;
 use glam::{IVec3, Vec3};
+use player::Player;
 use renderer::Renderer;
 use world::{ChunkPos, World};
 use winit::{
@@ -23,14 +26,21 @@ use winit::{
 /// The world is `2 * WORLD_RADIUS` chunks wide in both directions.
 const WORLD_RADIUS: i32 = 8;
 
+/// Change this for a different landscape.
+const SEED: u32 = 1;
+
 /// How far away blocks can be broken and placed.
 const REACH: f32 = 8.0;
+
+/// Falling below this height (off the edge of the world) puts you back at the start.
+const VOID_Y: f32 = -30.0;
 
 /// Everything that exists once the window is open.
 struct State {
     window: Arc<Window>,
     renderer: Renderer,
     camera: Camera,
+    player: Player,
     world: World,
     /// What the right mouse button places.
     selected: Block,
@@ -59,19 +69,19 @@ impl ApplicationHandler for App {
             pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
 
         let start = Instant::now();
-        let world = World::generate(WORLD_RADIUS);
+        let world = World::generate(SEED, WORLD_RADIUS);
         for (pos, _) in world.chunks() {
             upload_chunk(&mut renderer, &world, pos);
         }
         log::info!("Built {} chunks in {:.2?}", world.chunks().count(), start.elapsed());
 
-        // Start above the hills, looking north and slightly down.
-        let mut camera = Camera::new(Vec3::new(0.0, 50.0, 90.0), renderer.aspect());
-        camera.pitch = -0.4;
+        let player = Player::new(spawn_point(&world));
+        let camera = Camera::new(player.eye(), renderer.aspect());
         self.state = Some(State {
             window,
             renderer,
             camera,
+            player,
             world,
             selected: Block::Stone,
             keys_down: HashSet::new(),
@@ -89,7 +99,7 @@ impl ApplicationHandler for App {
                 state.camera.aspect = state.renderer.aspect();
             }
             WindowEvent::KeyboardInput {
-                event: KeyEvent { physical_key: PhysicalKey::Code(code), state: key_state, .. },
+                event: KeyEvent { physical_key: PhysicalKey::Code(code), state: key_state, repeat, .. },
                 ..
             } => match key_state {
                 ElementState::Pressed => {
@@ -97,6 +107,7 @@ impl ApplicationHandler for App {
                         set_mouse_grab(state, false);
                     }
                     match code {
+                        KeyCode::KeyF if !repeat => state.player.toggle_flying(),
                         KeyCode::Digit1 => select_block(state, Block::Stone),
                         KeyCode::Digit2 => select_block(state, Block::Dirt),
                         KeyCode::Digit3 => select_block(state, Block::Grass),
@@ -121,10 +132,15 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
-                let dt = (now - state.last_frame).as_secs_f32();
+                // Capped so a hitch doesn't turn into one huge step.
+                let dt = (now - state.last_frame).as_secs_f32().min(0.1);
                 state.last_frame = now;
 
-                state.camera.update(&state.keys_down, dt);
+                state.player.update(&state.world, &state.keys_down, state.camera.yaw, dt);
+                if state.player.feet.y < VOID_Y {
+                    state.player = Player::new(spawn_point(&state.world));
+                }
+                state.camera.position = state.player.eye();
                 state.renderer.render(state.camera.view_proj());
             }
             _ => {}
@@ -147,6 +163,11 @@ impl ApplicationHandler for App {
             state.window.request_redraw();
         }
     }
+}
+
+/// On the ground in the middle of the world.
+fn spawn_point(world: &World) -> Vec3 {
+    Vec3::new(0.5, world.surface(0, 0) as f32, 0.5)
 }
 
 /// Rebuilds one chunk's mesh and sends it to the GPU.
@@ -172,8 +193,8 @@ fn break_block(state: &mut State) {
 fn place_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
         let target = hit.block + hit.normal;
-        // Don't wall the camera into the block it is inside.
-        if target != state.camera.position.floor().as_ivec3() {
+        // Don't place blocks inside the player.
+        if !state.player.overlaps(target) {
             set_block(state, target, state.selected);
         }
     }

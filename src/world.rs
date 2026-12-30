@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use glam::{IVec3, Vec3};
 
-use crate::chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH};
+use crate::{
+    chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
+    terrain::Terrain,
+};
 
 /// A chunk's (x, z) position, counted in chunks rather than blocks.
 pub type ChunkPos = (i32, i32);
@@ -22,14 +25,27 @@ pub struct World {
 
 impl World {
     /// Generates a square of `2 * radius` by `2 * radius` chunks centred on the origin.
-    pub fn generate(radius: i32) -> Self {
+    pub fn generate(seed: u32, radius: i32) -> Self {
+        let terrain = Terrain::new(seed);
         let mut chunks = HashMap::new();
         for cz in -radius..radius {
             for cx in -radius..radius {
-                chunks.insert((cx, cz), Chunk::hills((cx, cz)));
+                chunks.insert((cx, cz), Chunk::generate(&terrain, (cx, cz)));
             }
         }
         Self { chunks }
+    }
+
+    /// A 2x2 chunk world with nothing in it.
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        let positions = [(-1, -1), (0, -1), (-1, 0), (0, 0)];
+        Self { chunks: positions.map(|pos| (pos, Chunk::new())).into() }
+    }
+
+    /// The y of the ground surface: just above the highest solid block, or 0 if there is none.
+    pub fn surface(&self, x: i32, z: i32) -> i32 {
+        (0..HEIGHT as i32).rev().find(|y| self.get(x, *y, z) != Block::Air).map_or(0, |y| y + 1)
     }
 
     pub fn chunks(&self) -> impl Iterator<Item = (ChunkPos, &Chunk)> {
@@ -128,15 +144,9 @@ mod tests {
         assert_eq!(world.get(15, 3, 14), Block::Air); // chunk not loaded
     }
 
-    /// A 2x2 chunk world with nothing in it.
-    fn empty_world() -> World {
-        let positions = [(-1, -1), (0, -1), (-1, 0), (0, 0)];
-        World { chunks: positions.map(|pos| (pos, Chunk::new())).into() }
-    }
-
     #[test]
     fn set_reports_every_chunk_to_remesh() {
-        let mut world = empty_world();
+        let mut world = World::empty();
         let mut dirty = |x, y, z| {
             let mut dirty = world.set(IVec3::new(x, y, z), Block::Stone);
             dirty.sort();
@@ -154,7 +164,7 @@ mod tests {
 
     #[test]
     fn raycast_hits_each_side_of_a_block() {
-        let mut world = empty_world();
+        let mut world = World::empty();
         let block = IVec3::new(-1, 5, 0);
         world.set(block, Block::Stone);
         let centre = block.as_vec3() + 0.5;
@@ -170,7 +180,7 @@ mod tests {
 
     #[test]
     fn raycast_works_diagonally() {
-        let mut world = empty_world();
+        let mut world = World::empty();
         let block = IVec3::new(3, 2, -4);
         world.set(block, Block::Dirt);
         let origin = Vec3::new(-2.3, 9.1, 3.7);
