@@ -7,6 +7,7 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::{
     camera::Camera,
+    daylight::{GLOW, Sky},
     hotbar::{self, HotbarVertex},
     mesh::Vertex,
     textures,
@@ -15,31 +16,36 @@ use crate::{
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// Linear RGB. Also the fog colour, so distant land fades into the sky.
-const SKY_COLOR: [f32; 3] = [0.47, 0.65, 1.0];
-
 /// Where the fog begins, as a fraction of the distance at which it hides everything.
 const FOG_START: f32 = 0.6;
 
-/// Matches `Camera` in shader.wgsl. Each `vec3` there is padded to 16 bytes, which the
-/// single number after it fills up. `padding` does the same for `greyness`.
+/// Matches `Camera` in common.wgsl. Each `vec3` there is padded to 16 bytes, which the
+/// single number after it fills up.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
     view_proj: [[f32; 4]; 4],
+    screen_to_direction: [[f32; 4]; 4],
     eye: [f32; 3],
     fog_start: f32,
-    fog_color: [f32; 3],
-    fog_end: f32,
-    greyness: f32,
-    padding: [f32; 3],
     flash_pos: [f32; 3],
     flash: f32,
+    sun: [f32; 3],
+    stars: f32,
+    light: [f32; 3],
+    greyness: f32,
+    zenith: [f32; 3],
+    fog_end: f32,
+    horizon: [f32; 3],
+    padding: f32,
+    glow: [f32; 3],
+    glow_strength: f32,
 }
 
 /// What to draw in a frame, apart from the meshes.
 pub struct View<'a> {
     pub camera: &'a Camera,
+    pub sky: Sky,
     /// Nothing further away than this many blocks can be seen.
     pub fog_end: f32,
     /// The hotbar slot to highlight.
@@ -65,6 +71,7 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     depth_view: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     crosshair_pipeline: wgpu::RenderPipeline,
     hotbar_pipeline: wgpu::RenderPipeline,
     hotbar_vertices: wgpu::Buffer,
@@ -211,7 +218,12 @@ impl Renderer {
         });
 
         // --- Pipeline ---
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("block shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("common.wgsl"), include_str!("shader.wgsl")).into(),
+            ),
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pipeline layout"),
             bind_group_layouts: &[Some(&camera_layout), Some(&texture_layout)],
@@ -254,7 +266,7 @@ impl Renderer {
             cache: None,
         });
 
-        // Things drawn over the world take part in the same pass but ignore its depth.
+        // The sky and things drawn over the world take part in the same pass but ignore its depth.
         let overlay_depth = wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(false),
@@ -262,6 +274,40 @@ impl Renderer {
             stencil: Default::default(),
             bias: Default::default(),
         };
+
+        // --- Sky pipeline ---
+        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("common.wgsl"), include_str!("sky.wgsl")).into(),
+            ),
+        });
+        let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky pipeline layout"),
+            bind_group_layouts: &[Some(&camera_layout)],
+            immediate_size: 0,
+        });
+        let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(config.format.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(overlay_depth.clone()),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         // --- Crosshair pipeline: inverts the colours behind it ---
         let crosshair_shader = device.create_shader_module(wgpu::include_wgsl!("crosshair.wgsl"));
@@ -347,6 +393,7 @@ impl Renderer {
             config,
             depth_view,
             pipeline,
+            sky_pipeline,
             crosshair_pipeline,
             hotbar_pipeline,
             hotbar_vertices,
@@ -407,20 +454,24 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, fog_end, selected, greyness, flash } = *view;
-        let [r, g, b] = SKY_COLOR;
-        let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let sky = SKY_COLOR.map(|channel| channel + (grey - channel) * greyness);
+        let View { camera, sky, fog_end, selected, greyness, flash } = *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
+            screen_to_direction: camera.screen_to_direction().to_cols_array_2d(),
             eye: camera.position.to_array(),
             fog_start: fog_end * FOG_START,
-            fog_color: sky,
-            fog_end,
-            greyness,
-            padding: [0.0; 3],
             flash_pos: flash.0.to_array(),
             flash: flash.1,
+            sun: sky.sun.to_array(),
+            stars: sky.stars,
+            light: sky.light.to_array(),
+            greyness,
+            zenith: sky.zenith.to_array(),
+            fog_end,
+            horizon: sky.horizon.to_array(),
+            padding: 0.0,
+            glow: GLOW.to_array(),
+            glow_strength: sky.glow_strength,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let hotbar = hotbar::vertices(selected, (self.config.width, self.config.height));
@@ -448,12 +499,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: sky[0] as f64,
-                            g: sky[1] as f64,
-                            b: sky[2] as f64,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), // the sky covers all of it
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -469,6 +515,11 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // First, so that everything else ends up in front of it.
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_bind_group(1, &self.texture_bind_group, &[]);

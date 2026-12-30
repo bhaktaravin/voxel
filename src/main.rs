@@ -1,6 +1,7 @@
 mod camera;
 mod mesh;
 mod player;
+mod daylight;
 mod debris;
 mod explosion;
 mod history;
@@ -21,6 +22,7 @@ use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
 use camera::Camera;
 use chunk::Block;
 use glam::{IVec3, Vec3};
+use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
 use explosion::Explosion;
 use history::{Event, History};
@@ -66,6 +68,12 @@ const TRAVEL_SOUND_INTERVAL: f32 = 0.05;
 /// The most edits per second to undo or redo while a time travel key is held.
 const MAX_TRAVEL_SPEED: f32 = 400.0;
 
+/// Where in the day the game starts, from one sunrise (0) to the next (1).
+const START_TIME: f32 = 0.08;
+
+/// How much faster the sun moves during time travel or while N is held.
+const FAST_SUN: f32 = 40.0;
+
 /// Seconds for the world to lose its colour when time travel starts.
 const GREY_FADE: f32 = 0.25;
 
@@ -99,6 +107,8 @@ struct State {
     /// next of those will be undone.
     debris_queue: Option<(usize, f32)>,
     greyness: f32,
+    /// Seconds since a sunrise.
+    time_of_day: f32,
     /// The hotbar slot whose block the right mouse button places.
     selected: usize,
     keys_down: HashSet<KeyCode>,
@@ -147,6 +157,7 @@ impl ApplicationHandler for App {
             next_travel_sound: 0.0,
             debris_queue: None,
             greyness: 0.0,
+            time_of_day: START_TIME * DAY_LENGTH,
             selected: 0,
             keys_down: HashSet::new(),
             mouse_grabbed: false,
@@ -210,6 +221,14 @@ impl ApplicationHandler for App {
                 update_explosions(state, dt);
                 state.debris.update(if backwards { -dt } else { dt });
                 state.sound.set_backwards(backwards);
+                let travelling = state.travel_time > 0.0;
+                let sun_speed = match backwards {
+                    true => -FAST_SUN,
+                    false if travelling || state.keys_down.contains(&KeyCode::KeyN) => FAST_SUN,
+                    false => 1.0,
+                };
+                // Kept within one day, so it stays precise however long the game runs.
+                state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
                 let (vertices, indices) = state.debris.mesh();
                 state.renderer.set_debris_mesh(&vertices, &indices);
                 state.flash.1 = (state.flash.1 - dt).max(0.0);
@@ -217,6 +236,7 @@ impl ApplicationHandler for App {
                 state.camera.position = state.player.eye();
                 state.renderer.render(&View {
                     camera: &state.camera,
+                    sky: Sky::at(state.time_of_day),
                     fog_end: state.loader.loaded_radius(),
                     selected: state.selected,
                     greyness: state.greyness,

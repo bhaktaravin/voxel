@@ -35,10 +35,18 @@ impl Camera {
 
     /// Projection * view. Uses the right-handed, 0..1 depth convention wgpu expects.
     pub fn view_proj(&self) -> Mat4 {
-        let view = glam::camera::rh::view::look_to_mat4(self.position, self.forward(), Vec3::Y);
+        self.projection() * glam::camera::rh::view::look_to_mat4(self.position, self.forward(), Vec3::Y)
+    }
+
+    /// Turns a point on the screen (in clip space) into the direction the camera sees there.
+    pub fn screen_to_direction(&self) -> Mat4 {
+        let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, self.forward(), Vec3::Y);
+        (self.projection() * view).inverse()
+    }
+
+    fn projection(&self) -> Mat4 {
         // "directx" = 0..1 depth range, which is what WebGPU uses too.
-        let proj = glam::camera::rh::proj::directx::perspective(self.fov_y, self.aspect, 0.1, 1000.0);
-        proj * view
+        glam::camera::rh::proj::directx::perspective(self.fov_y, self.aspect, 0.1, 1000.0)
     }
 
     pub fn on_mouse_move(&mut self, dx: f64, dy: f64) {
