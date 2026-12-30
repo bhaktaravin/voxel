@@ -1,4 +1,4 @@
-use glam::{IVec2, IVec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use crate::{caves::Caves, terrain::Terrain, trees};
 
@@ -10,6 +10,36 @@ pub enum Block {
     Grass,
     Wood,
     Leaves,
+    Torch(Facing),
+}
+
+/// Which way a torch points, away from the block that holds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Facing {
+    Up,
+    East,
+    West,
+    South,
+    North,
+}
+
+impl Facing {
+    pub const ALL: [Facing; 5] = [Facing::Up, Facing::East, Facing::West, Facing::South, Facing::North];
+
+    pub fn direction(self) -> IVec3 {
+        match self {
+            Facing::Up => IVec3::Y,
+            Facing::East => IVec3::X,
+            Facing::West => -IVec3::X,
+            Facing::South => IVec3::Z,
+            Facing::North => -IVec3::Z,
+        }
+    }
+
+    /// `None` for straight down, because torches don't hang from ceilings.
+    pub fn from_direction(direction: IVec3) -> Option<Self> {
+        Self::ALL.into_iter().find(|facing| facing.direction() == direction)
+    }
 }
 
 
@@ -21,11 +51,38 @@ pub struct Chunk {
     blocks: Vec<Block>,
     /// For every column, one above the highest block that keeps daylight out.
     heights: Vec<u16>,
+    /// Where the torches are, within the chunk.
+    torches: Vec<IVec3>,
 }
 
 impl Block {
-    pub fn blocks_daylight(self) -> bool {
-        !matches!(self, Block::Air | Block::Leaves)
+    /// Whether light can't pass.
+    pub fn blocks_light(self) -> bool {
+        !matches!(self, Block::Air | Block::Leaves | Block::Torch(_))
+    }
+
+    /// Whether it fills its whole space, so you can stand on it and can't see past it.
+    pub fn is_solid(self) -> bool {
+        !matches!(self, Block::Air | Block::Torch(_))
+    }
+
+    pub fn is_torch(self) -> bool {
+        matches!(self, Block::Torch(_))
+    }
+
+    /// The part of its space that can be pointed at, as two opposite corners. A little larger
+    /// than the block looks if it is thin.
+    pub fn outline(self) -> Option<(Vec3, Vec3)> {
+        match self {
+            Block::Air => None,
+            Block::Torch(facing) => {
+                let lean = facing.direction().as_vec3() * Vec3::new(1.0, 0.0, 1.0);
+                let height = if facing == Facing::Up { 0.0 } else { 0.2 };
+                let centre = Vec3::new(0.5, height, 0.5) - lean * 0.3;
+                Some((centre - Vec3::new(0.2, 0.0, 0.2), centre + Vec3::new(0.2, 0.7, 0.2)))
+            }
+            _ => Some((Vec3::ZERO, Vec3::ONE)),
+        }
     }
 }
 
@@ -34,6 +91,7 @@ impl Chunk {
         Self {
             blocks: vec![Block::Air; WIDTH * HEIGHT * DEPTH],
             heights: vec![0; WIDTH * DEPTH],
+            torches: Vec::new(),
         }
     }
 
@@ -92,14 +150,26 @@ impl Chunk {
     }
 
     pub fn set(&mut self, x: usize, y: usize, z: usize, block: Block) {
-        self.blocks[Self::index(x, y, z)] = block;
+        let old = std::mem::replace(&mut self.blocks[Self::index(x, y, z)], block);
+        if old.is_torch() != block.is_torch() {
+            let pos = IVec3::new(x as i32, y as i32, z as i32);
+            if block.is_torch() {
+                self.torches.push(pos);
+            } else {
+                self.torches.retain(|torch| *torch != pos);
+            }
+        }
         let height = self.height(x, z) as usize;
-        if block.blocks_daylight() {
+        if block.blocks_light() {
             self.heights[x + z * WIDTH] = height.max(y + 1) as u16;
         } else if y + 1 == height {
-            let below = (0..y).rev().find(|y| self.get(x, *y, z).blocks_daylight());
+            let below = (0..y).rev().find(|y| self.get(x, *y, z).blocks_light());
             self.heights[x + z * WIDTH] = below.map_or(0, |y| y as u16 + 1);
         }
+    }
+
+    pub fn torches(&self) -> &[IVec3] {
+        &self.torches
     }
 
     /// One above the highest block in a column that keeps daylight out, or 0.
@@ -132,10 +202,22 @@ mod tests {
             (8, Block::Air, 6),
             (3, Block::Air, 6),
             (5, Block::Leaves, 0),
+            (7, Block::Torch(Facing::Up), 0),
         ] {
             chunk.set(1, y, 2, block);
             assert_eq!(chunk.height(1, 2), height, "after {block:?} at {y}");
         }
+    }
+
+    #[test]
+    fn keeps_track_of_torches() {
+        let mut chunk = Chunk::new();
+        chunk.set(1, 2, 3, Block::Torch(Facing::Up));
+        chunk.set(4, 5, 6, Block::Torch(Facing::East));
+        chunk.set(4, 5, 6, Block::Torch(Facing::West));
+        assert_eq!(chunk.torches(), [IVec3::new(1, 2, 3), IVec3::new(4, 5, 6)]);
+        chunk.set(1, 2, 3, Block::Stone);
+        assert_eq!(chunk.torches(), [IVec3::new(4, 5, 6)]);
     }
 
     #[test]

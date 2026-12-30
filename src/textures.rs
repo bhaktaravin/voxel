@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 8] = [
+pub const ALL: [Texture; 9] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -13,6 +13,7 @@ pub const ALL: [Texture; 8] = [
     Texture::WoodEnd,
     Texture::Leaves,
     Texture::Fire,
+    Texture::Torch,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,6 +26,8 @@ pub enum Texture {
     WoodEnd,
     Leaves,
     Fire,
+    /// A picture of a whole torch, standing on the bottom edge.
+    Torch,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -35,6 +38,7 @@ const WOOD: [u8; 3] = [186, 148, 92];
 const LEAVES: [u8; 3] = [58, 122, 40];
 const FLAME: [u8; 3] = [255, 140, 30];
 const HOT_FLAME: [u8; 3] = [255, 235, 140];
+const TORCH_BACKGROUND: [u8; 3] = [44, 46, 54];
 const LEAVES_SHADOW: [u8; 3] = [36, 82, 26];
 
 impl Texture {
@@ -64,6 +68,13 @@ impl Texture {
             Texture::Leaves => (LEAVES, noise(8, x, y)),
             Texture::Fire if noise(9, x / 2, y / 2) < 0.5 => (HOT_FLAME, 1.0),
             Texture::Fire => (FLAME, noise(10, x, y)),
+            // The background is only seen in the hotbar.
+            Texture::Torch => match (x, y) {
+                (7..=8, 6..=7) => (HOT_FLAME, 1.0),
+                (7..=8, 8) => (FLAME, 1.0),
+                (7..=8, 9..) => (WOOD, noise(6, x, y)),
+                _ => (TORCH_BACKGROUND, 1.0),
+            },
         };
         color.map(|channel| (channel as f32 * (0.75 + 0.25 * brightness)) as u8)
     }

@@ -3,10 +3,15 @@
 use bytemuck::{Pod, Zeroable};
 use winit::keyboard::KeyCode;
 
-use crate::{chunk::Block, mesh::face_texture};
+use crate::{
+    chunk::{Block, Facing},
+    mesh::face_texture,
+    textures::Texture,
+};
 
-/// The blocks you can place, from left to right.
-pub const BLOCKS: [Block; 5] = [Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves];
+/// The blocks you can place, from left to right. Torches turn to suit where they are put.
+pub const BLOCKS: [Block; 6] =
+    [Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves, Block::Torch(Facing::Up)];
 
 /// Background, selection frame and one icon per block, at two triangles each.
 pub const VERTEX_COUNT: usize = (2 + BLOCKS.len()) * 6;
@@ -16,6 +21,11 @@ const NO_TEXTURE: u32 = u32::MAX;
 
 const BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 const WHITE: [f32; 4] = [1.0; 4];
+
+/// The part of a texture to show, as (left, top, size).
+const WHOLE: (f32, f32, f32) = (0.0, 0.0, 1.0);
+/// Zooms in on the torch, which is thin.
+const TORCH_PART: (f32, f32, f32) = (2.5 / 16.0, 5.0 / 16.0, 11.0 / 16.0);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -42,7 +52,14 @@ impl HotbarVertex {
 
 /// The slot a number key selects.
 pub fn slot_for_key(key: KeyCode) -> Option<usize> {
-    let keys = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5];
+    let keys = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+    ];
     keys.iter().position(|digit| *digit == key).filter(|slot| *slot < BLOCKS.len())
 }
 
@@ -57,13 +74,13 @@ pub fn vertices(selected: usize, screen: (u32, u32)) -> Vec<HotbarVertex> {
     let top = height.saturating_sub(slot + margin * 2);
 
     let mut vertices = Vec::with_capacity(VERTEX_COUNT);
-    let mut quad = |x: u32, y: u32, w: u32, h: u32, color, texture| {
+    let mut quad = |x: u32, y: u32, w: u32, h: u32, color, texture, part: (f32, f32, f32)| {
         let corner = |u: u32, v: u32| HotbarVertex {
             position: [
                 (x + w * u) as f32 / width as f32 * 2.0 - 1.0,
                 1.0 - (y + h * v) as f32 / height as f32 * 2.0,
             ],
-            uv: [u as f32, v as f32],
+            uv: [part.0 + part.2 * u as f32, part.1 + part.2 * v as f32],
             color,
             texture,
         };
@@ -72,13 +89,17 @@ pub fn vertices(selected: usize, screen: (u32, u32)) -> Vec<HotbarVertex> {
         }
     };
 
-    quad(left, top, slot * count, slot, BACKGROUND, NO_TEXTURE);
+    quad(left, top, slot * count, slot, BACKGROUND, NO_TEXTURE, WHOLE);
     // The icon covers the middle of this one, which leaves a frame.
-    quad(left + slot * selected as u32, top, slot, slot, WHITE, NO_TEXTURE);
+    quad(left + slot * selected as u32, top, slot, slot, WHITE, NO_TEXTURE, WHOLE);
     for (i, block) in BLOCKS.into_iter().enumerate() {
-        let texture = face_texture(block, [0, 0, 1]).map_or(NO_TEXTURE, |texture| texture as u32);
+        let (image, part) = match block {
+            Block::Torch(_) => (Some(Texture::Torch), TORCH_PART),
+            _ => (face_texture(block, [0, 0, 1]), WHOLE),
+        };
+        let texture = image.map_or(NO_TEXTURE, |texture| texture as u32);
         let icon = slot - margin * 2;
-        quad(left + slot * i as u32 + margin, top + margin, icon, icon, WHITE, texture);
+        quad(left + slot * i as u32 + margin, top + margin, icon, icon, WHITE, texture, part);
     }
     vertices
 }
@@ -105,7 +126,7 @@ mod tests {
         let icons: Vec<_> = vertices(0, (800, 600)).chunks(6).skip(2).map(|quad| quad[0].texture).collect();
         assert!(icons.iter().all(|texture| *texture != NO_TEXTURE));
         assert_eq!(slot_for_key(KeyCode::Digit1), Some(0));
-        assert_eq!(slot_for_key(KeyCode::Digit5), Some(BLOCKS.len() - 1));
+        assert_eq!(slot_for_key(KeyCode::Digit6), Some(BLOCKS.len() - 1));
         assert_eq!(slot_for_key(KeyCode::KeyW), None);
     }
 }

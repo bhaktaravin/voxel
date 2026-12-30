@@ -14,6 +14,7 @@ mod save;
 mod sound;
 mod terrain;
 mod textures;
+mod torchlight;
 mod trees;
 mod chunk; 
 mod world;
@@ -22,7 +23,7 @@ mod world;
 use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
 
 use camera::Camera;
-use chunk::Block;
+use chunk::{Block, Facing};
 use glam::{IVec3, Vec3};
 use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
@@ -34,6 +35,7 @@ use renderer::{Renderer, View};
 use save::Save;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
+use torchlight::torch_light_near;
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
@@ -268,7 +270,7 @@ impl ApplicationHandler for App {
                 let (vertices, indices) = state.debris.mesh(|pos| {
                     let block = pos.floor().as_ivec3();
                     let under_the_sky = state.world.height(block.x, block.z).is_none_or(|height| block.y >= height as i32);
-                    if under_the_sky { 1.0 } else { 0.3 }
+                    (if under_the_sky { 1.0 } else { 0.3 }, torch_light_near(&state.world, block))
                 });
                 state.renderer.set_debris_mesh(&vertices, &indices);
                 state.flash.1 = (state.flash.1 - dt).max(0.0);
@@ -359,9 +361,23 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
     }
 }
 
-/// Changes blocks on behalf of the player.
+/// Changes blocks on behalf of the player. Torches whose block is taken away fall off.
 fn set_blocks(state: &mut State, positions: &[IVec3], block: Block) {
     let mut changed = HashSet::new(); // each chunk is redrawn once, however many edits it had
+    let mut positions = positions.to_vec();
+    if block == Block::Air {
+        // Torches go first, so that going back in time they return after what holds them.
+        let torches: Vec<_> = positions
+            .iter()
+            .flat_map(|pos| state.world.torches_on(*pos))
+            .filter(|torch| !positions.contains(torch))
+            .collect();
+        for torch in &torches {
+            let look = state.world.get(torch.x, torch.y, torch.z);
+            state.debris.shatter(*torch, look, Vec3::Y * 2.0, 3, 0.0);
+        }
+        positions.splice(0..0, torches);
+    }
     for pos in positions.iter().filter(|pos| is_valid_height(pos.y)) {
         changed.extend(state.world.set(*pos, block));
         state.history.edit(*pos, block);
@@ -611,10 +627,21 @@ fn break_block(state: &mut State) {
 fn place_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
         let target = hit.block + hit.normal;
-        // Don't place blocks inside the player.
-        if !state.player.overlaps(target) {
+        let holder = state.world.get(hit.block.x, hit.block.y, hit.block.z);
+        if !holder.is_solid() || state.world.get(target.x, target.y, target.z) != Block::Air {
+            return; // nothing goes on a torch, or in its place
+        }
+        let block = match hotbar::BLOCKS[state.selected] {
+            Block::Torch(_) => match Facing::from_direction(hit.normal) {
+                Some(facing) => Block::Torch(facing),
+                None => return,
+            },
+            block => block,
+        };
+        // Don't place blocks inside the player. Torches aren't in the way.
+        if block.is_torch() || !state.player.overlaps(target) {
             state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
-            set_blocks(state, &[target], hotbar::BLOCKS[state.selected]);
+            set_blocks(state, &[target], block);
         }
     }
 }

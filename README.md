@@ -17,6 +17,8 @@ explosions, and a key that rewinds time.
   explore.
 - **Caves** under the hills, dark except near the entrances. You carry a lantern that lights
   up what is close to you.
+- **Torches** to light up caves and houses. They stand on the floor or hang on walls, and
+  their light goes around corners but not through walls.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
 - **Automatic saving** of every change, including your place in the timeline.
@@ -55,7 +57,7 @@ Click the window to capture the mouse, and press Esc to release it.
 | F | Switch between walking and flying |
 | Left click | Break a block |
 | Right click | Place the selected block |
-| 1 – 5 | Select stone, dirt, grass, wood or leaves |
+| 1 – 6 | Select stone, dirt, grass, wood, leaves or torches |
 | E | Set off an explosion where you are looking |
 | R (hold) | Rewind time |
 | T (hold) | Go forward in time again |
@@ -99,6 +101,7 @@ There is no settings menu. These are constants at the top of the source files:
 | `loader.rs` | Loads chunks around you, nearest first, a little each frame |
 | `mesh.rs` | Turns chunks into triangles, leaving out faces nobody can see |
 | `skylight.rs` | Works out how much daylight reaches under roofs and into caves |
+| `torchlight.rs` | Spreads the light of torches from block to block |
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `player.rs` | Movement and collision |

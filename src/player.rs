@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use glam::{IVec3, Vec3};
 use winit::keyboard::KeyCode;
 
-use crate::{chunk::Block, world::World};
+use crate::world::World;
 
 const HALF_WIDTH: f32 = 0.3;
 const HEIGHT: f32 = 1.8;
@@ -84,7 +84,7 @@ impl Player {
         let first = (min + EPSILON).floor().as_ivec3();
         let last = (max - EPSILON).floor().as_ivec3();
         (first.x..=last.x).any(|x| {
-            (first.y..=last.y).any(|y| (first.z..=last.z).any(|z| world.get(x, y, z) != Block::Air))
+            (first.y..=last.y).any(|y| (first.z..=last.z).any(|z| world.get(x, y, z).is_solid()))
         })
     }
 
@@ -153,7 +153,7 @@ impl Player {
             from[axis] = layer;
             to[axis] = layer;
             (from.x..=to.x).any(|x| {
-                (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| world.get(x, y, z) != Block::Air))
+                (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| world.get(x, y, z).is_solid()))
             })
         };
 
@@ -181,6 +181,7 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk::Block;
 
     const DT: f32 = 1.0 / 60.0;
 

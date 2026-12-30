@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use glam::{IVec3, Vec3};
 
 use crate::{
-    chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
+    chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight,
     terrain::Terrain,
+    torchlight,
 };
 
 /// A chunk's (x, z) position, counted in chunks rather than blocks.
@@ -102,7 +103,7 @@ impl World {
 
     /// The y of the ground surface: just above the highest solid block, or 0 if there is none.
     pub fn surface(&self, x: i32, z: i32) -> i32 {
-        (0..HEIGHT as i32).rev().find(|y| self.get(x, *y, z) != Block::Air).map_or(0, |y| y + 1)
+        (0..HEIGHT as i32).rev().find(|y| self.get(x, *y, z).is_solid()).map_or(0, |y| y + 1)
     }
 
     /// The block at a world position. Anything outside the loaded chunks is air.
@@ -125,8 +126,8 @@ impl World {
     }
 
     /// Changes a block and returns the chunks whose mesh is now out of date: the block's own,
-    /// plus any neighbour it touches or whose daylight it changes. In a chunk that isn't loaded, the change
-    /// shows up once it is. Above and below the world this does nothing.
+    /// plus any neighbour it touches or whose light it changes. In a chunk that isn't loaded,
+    /// the change shows up once it is. Above and below the world this does nothing.
     pub fn set(&mut self, pos: IVec3, block: Block) -> Vec<ChunkPos> {
         let (cx, cz) = chunk_at(pos.x, pos.z);
         let (x, z) = local(pos);
@@ -134,12 +135,21 @@ impl World {
             return Vec::new();
         }
         self.remember_edit(pos, block);
+        let old = self.get(pos.x, pos.y, pos.z);
+        let affects_torchlight =
+            old.is_torch() || block.is_torch() || old.blocks_light() != block.blocks_light();
+        let torch_before = self.nearest_torch(pos);
         let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return Vec::new() };
         let height = chunk.height(x, z);
         chunk.set(x, pos.y as usize, z, block);
-        if chunk.height(x, z) != height {
-            // Light spreads sideways from here, possibly into other chunks.
-            let reach = skylight::REACH as i32 + 1;
+        // How far from here the light may change, plus one for the faces that look at it.
+        let mut reach = if chunk.height(x, z) != height { skylight::REACH as i32 + 1 } else { 0 };
+        if affects_torchlight {
+            for distance in [torch_before, self.nearest_torch(pos)].into_iter().flatten() {
+                reach = reach.max(torchlight::LEVEL - distance + 1);
+            }
+        }
+        if reach > 1 {
             let (first, last) = (chunk_at(pos.x - reach, pos.z - reach), chunk_at(pos.x + reach, pos.z + reach));
             let mut dirty: Vec<_> =
                 (first.1..=last.1).flat_map(|z| (first.0..=last.0).map(move |x| (x, z))).collect();
@@ -156,7 +166,28 @@ impl World {
         dirty
     }
 
-    /// Finds the first solid block along a ray by stepping from one block boundary to the next,
+    /// The number of steps to the nearest torch, counting only the chunks around.
+    pub fn nearest_torch(&self, pos: IVec3) -> Option<i32> {
+        let (cx, cz) = chunk_at(pos.x, pos.z);
+        (0..9)
+            .map(|i| (cx + i % 3 - 1, cz + i / 3 - 1))
+            .filter_map(|(x, z)| {
+                let corner = IVec3::new(x * WIDTH as i32, 0, z * DEPTH as i32);
+                let torches = self.chunks.get(&(x, z))?.torches();
+                torches.iter().map(|torch| (corner + *torch - pos).abs().element_sum()).min()
+            })
+            .min()
+    }
+
+    /// The torches that are held by the block at a position.
+    pub fn torches_on(&self, pos: IVec3) -> impl Iterator<Item = IVec3> {
+        Facing::ALL.into_iter().filter_map(move |facing| {
+            let torch = pos + facing.direction();
+            (self.get(torch.x, torch.y, torch.z) == Block::Torch(facing)).then_some(torch)
+        })
+    }
+
+    /// Finds the first block along a ray by stepping from one block boundary to the next,
     /// so it can't skip over corners. `dir` must be a unit vector. The block containing
     /// `origin` is ignored.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Option<Hit> {
@@ -189,13 +220,33 @@ impl World {
             }
             block[axis] += step[axis];
             next[axis] += delta[axis];
-            if self.get(block.x, block.y, block.z) != Block::Air {
+            let outline = self.get(block.x, block.y, block.z).outline();
+            if outline.is_some_and(|(min, max)| {
+                let corner = block.as_vec3();
+                (min, max) == (Vec3::ZERO, Vec3::ONE) || ray_meets_box(origin, dir, corner + min, corner + max)
+            }) {
                 let mut normal = IVec3::ZERO;
                 normal[axis] = -step[axis];
                 return Some(Hit { block, normal });
             }
         }
     }
+}
+
+fn ray_meets_box(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> bool {
+    let (mut enter, mut leave) = (0.0f32, f32::INFINITY);
+    for axis in 0..3 {
+        if dir[axis] == 0.0 {
+            if origin[axis] < min[axis] || origin[axis] > max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((min[axis] - origin[axis]) / dir[axis], (max[axis] - origin[axis]) / dir[axis]);
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    enter <= leave
 }
 
 pub fn is_valid_height(y: i32) -> bool {
@@ -263,6 +314,46 @@ mod tests {
         assert_eq!(dirty(5, HEIGHT as i32, 5), []);
         assert_eq!(dirty(100, 5, 5), []);
         assert_eq!(world.get(-1, 5, -1), Block::Leaves);
+    }
+
+    #[test]
+    fn torches_reach_other_chunks_only_when_near_enough() {
+        let mut world = World::empty();
+        let mut change = |x, y, z, block| {
+            let mut dirty = world.set(IVec3::new(x, y, z), block);
+            dirty.sort();
+            dirty
+        };
+        assert_eq!(change(8, 50, 15, Block::Torch(Facing::Up)), [(-1, 0), (0, 0)]);
+        // Leaves don't change the light, and a stone does only near the torch. The stone is
+        // under another one, so it doesn't change the daylight.
+        assert_eq!(change(9, 60, 12, Block::Stone), [(0, 0)]);
+        assert_eq!(change(9, 50, 12, Block::Leaves), [(0, 0)]);
+        assert_eq!(change(9, 50, 12, Block::Stone), [(-1, 0), (0, 0)]);
+        assert_eq!(change(9, 40, 12, Block::Stone), [(0, 0)]);
+        assert_eq!(change(8, 50, 15, Block::Air), [(-1, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn rays_pass_beside_torches() {
+        let mut world = World::empty();
+        world.set(IVec3::new(0, 5, -3), Block::Torch(Facing::Up));
+        world.set(IVec3::new(0, 5, -4), Block::Stone);
+        let hit = |x, y| world.raycast(Vec3::new(x, y, 0.5), -Vec3::Z, 10.0).unwrap().block;
+        assert_eq!(hit(0.5, 5.3), IVec3::new(0, 5, -3));
+        assert_eq!(hit(0.1, 5.3), IVec3::new(0, 5, -4));
+        assert_eq!(hit(0.5, 5.9), IVec3::new(0, 5, -4));
+    }
+
+    #[test]
+    fn finds_the_torches_a_block_holds() {
+        let mut world = World::empty();
+        let block = IVec3::new(-1, 5, 0);
+        world.set(block, Block::Stone);
+        world.set(block + IVec3::Y, Block::Torch(Facing::Up));
+        world.set(block + IVec3::X, Block::Torch(Facing::East));
+        world.set(block + IVec3::Z, Block::Torch(Facing::West)); // held by something else
+        assert!(world.torches_on(block).eq([block + IVec3::Y, block + IVec3::X]));
     }
 
     #[test]

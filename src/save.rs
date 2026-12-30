@@ -15,7 +15,10 @@ use std::{
 
 use glam::IVec3;
 
-use crate::{chunk::Block, history::Event};
+use crate::{
+    chunk::{Block, Facing},
+    history::Event,
+};
 
 pub struct Save {
     file: File,
@@ -96,6 +99,11 @@ fn block_name(block: Block) -> &'static str {
         Block::Grass => "grass",
         Block::Wood => "wood",
         Block::Leaves => "leaves",
+        Block::Torch(Facing::Up) => "torch",
+        Block::Torch(Facing::East) => "torch-east",
+        Block::Torch(Facing::West) => "torch-west",
+        Block::Torch(Facing::South) => "torch-south",
+        Block::Torch(Facing::North) => "torch-north",
     }
 }
 
@@ -107,6 +115,11 @@ fn block_from_name(name: &str) -> Option<Block> {
         "grass" => Some(Block::Grass),
         "wood" => Some(Block::Wood),
         "leaves" => Some(Block::Leaves),
+        "torch" => Some(Block::Torch(Facing::Up)),
+        "torch-east" => Some(Block::Torch(Facing::East)),
+        "torch-west" => Some(Block::Torch(Facing::West)),
+        "torch-south" => Some(Block::Torch(Facing::South)),
+        "torch-north" => Some(Block::Torch(Facing::North)),
         _ => None,
     }
 }
@@ -134,7 +147,8 @@ mod tests {
 
     #[test]
     fn every_block_name_can_be_read_back() {
-        for block in [Block::Air, Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves] {
+        let blocks = [Block::Air, Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves];
+        for block in blocks.into_iter().chain(Facing::ALL.map(Block::Torch)) {
             assert_eq!(block_from_name(block_name(block)), Some(block));
         }
     }

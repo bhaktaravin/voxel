@@ -1,10 +1,11 @@
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 
 use crate::{
-    chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
+    chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight::SkyLight,
-    textures::Texture,
+    textures::{self, Texture},
+    torchlight::TorchLight,
     world::{ChunkPos, World},
 };
 
@@ -19,11 +20,13 @@ pub struct Vertex {
     pub shade: f32,
     /// How much daylight gets here, from 0 to 1.
     pub daylight: f32,
+    /// The same for torch light. More than 1 glows.
+    pub torchlight: f32,
 }
 
 impl Vertex {
-    const ATTRIBS: [wgpu::VertexAttribute; 5] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32];
+    const ATTRIBS: [wgpu::VertexAttribute; 6] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32, 5 => Float32];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -70,6 +73,54 @@ pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
         Block::Wood if normal[1] == 0 => Some(Texture::WoodSide),
         Block::Wood => Some(Texture::WoodEnd),
         Block::Leaves => Some(Texture::Leaves),
+        // Only for the pieces of a broken one: whole torches aren't cubes.
+        Block::Torch(_) => Some(Texture::WoodSide),
+    }
+}
+
+/// A torch's width and height in pixels.
+const TORCH_WIDTH: f32 = 2.0;
+const TORCH_HEIGHT: f32 = 10.0;
+/// How brightly a torch itself is drawn.
+const TORCH_GLOW: f32 = 1.2;
+
+/// Adds a torch, which stands upright or leans away from a wall. `corner` is the lowest corner
+/// of its block.
+fn add_torch(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, corner: Vec3, facing: Facing) {
+    let size = textures::SIZE as f32;
+    let lean = facing.direction().as_vec3() * Vec3::new(1.0, 0.0, 1.0);
+    let (bottom, base) = match facing {
+        Facing::Up => (0.0, Vec3::ZERO),
+        _ => (0.2, lean * -0.43),
+    };
+    for face in &FACES {
+        // The part of the texture with the torch on it. A little inside its edges, so rounding
+        // can't pick a pixel next to it.
+        let (top_row, rows) = match face.normal[1] {
+            0 => (size - TORCH_HEIGHT, TORCH_HEIGHT),
+            1 => (size - TORCH_HEIGHT, TORCH_WIDTH),
+            _ => (size - TORCH_WIDTH, TORCH_WIDTH),
+        };
+        let start = vertices.len() as u32;
+        for (part, [u, v]) in face.corners.into_iter().zip(FACE_UVS) {
+            let part = Vec3::from_array(part);
+            let across = (part - 0.5) * Vec3::new(1.0, 0.0, 1.0) * TORCH_WIDTH / size;
+            let up = Vec3::Y * (bottom + part.y * TORCH_HEIGHT / size);
+            let position = corner + Vec3::new(0.5, 0.0, 0.5) + base + across + up + lean * 0.25 * part.y;
+            let inset = |t: f32| 0.02 + 0.96 * t;
+            vertices.push(Vertex {
+                position: position.to_array(),
+                uv: [
+                    ((size - TORCH_WIDTH) / 2.0 + inset(u) * TORCH_WIDTH) / size,
+                    (top_row + inset(v) * rows) / size,
+                ],
+                texture: Texture::Torch as u32,
+                shade: 1.0,
+                daylight: 0.0,
+                torchlight: TORCH_GLOW,
+            });
+        }
+        indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
     }
 }
 
@@ -79,7 +130,7 @@ pub fn add_cube(
     indices: &mut Vec<u32>,
     centre: Vec3,
     size: f32,
-    daylight: f32,
+    (daylight, torchlight): (f32, f32),
     texture: impl Fn([i32; 3]) -> Option<Texture>,
 ) {
     for face in &FACES {
@@ -92,6 +143,7 @@ pub fn add_cube(
                 texture: texture as u32,
                 shade: face.shade,
                 daylight,
+                torchlight,
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -99,10 +151,11 @@ pub fn add_cube(
 }
 
 /// Builds the visible surface of a chunk: a face is emitted only where a solid block
-/// touches air. Blocks on the chunk's border are checked against the neighbouring chunk
+/// touches air or a torch. Blocks on the chunk's border are checked against the neighbouring chunk
 /// in `world`. Vertex positions are world positions.
 pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vertex>, Vec<u32>) {
     let sky_light = SkyLight::new(world, (cx, cz), chunk);
+    let torch_light = TorchLight::new(world, (cx, cz), chunk);
     let (origin_x, origin_z) = (cx * WIDTH as i32, cz * DEPTH as i32);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -110,6 +163,11 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
         for z in 0..DEPTH {
             for x in 0..WIDTH {
                 let block = chunk.get(x, y, z);
+                if let Block::Torch(facing) = block {
+                    let corner = IVec3::new(origin_x + x as i32, y as i32, origin_z + z as i32);
+                    add_torch(&mut vertices, &mut indices, corner.as_vec3(), facing);
+                    continue;
+                }
                 for face in &FACES {
                     let Some(texture) = face_texture(block, face.normal) else { break };
                     let [nx, ny, nz] = face.normal;
@@ -118,7 +176,7 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                     let neighbour = chunk
                         .try_get(nx, ny, nz)
                         .unwrap_or_else(|| world.get(origin_x + nx, ny, origin_z + nz));
-                    if neighbour != Block::Air {
+                    if neighbour.is_solid() {
                         continue; // hidden behind the neighbour
                     }
                     let daylight = sky_light.at(nx, ny, nz);
@@ -134,6 +192,12 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                             texture: texture as u32,
                             shade: face.shade,
                             daylight,
+                            torchlight: torch_light.at_corner(
+                                IVec3::new(nx, ny, nz),
+                                // Zero along the direction the face looks in.
+                                Vec3::new(corner_x - 0.5, corner_y - 0.5, corner_z - 0.5)
+                                    * (1.0 - Vec3::from_array(face.normal.map(|n| n as f32)).abs()),
+                            ),
                         });
                     }
                     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -183,6 +247,22 @@ mod tests {
                 Texture::GrassSide
             };
             assert!(quad.iter().all(|v| v.texture == expected as u32));
+        }
+    }
+
+    #[test]
+    fn torches_hide_nothing_and_stay_within_their_block() {
+        for facing in Facing::ALL {
+            let mut chunk = Chunk::new();
+            chunk.set(5, 5, 5, Block::Torch(facing));
+            let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk);
+            assert_eq!(vertices.len(), 24);
+            for vertex in vertices {
+                assert!(vertex.position.iter().all(|p| (5.0..=6.0).contains(p)), "{:?}", vertex.position);
+            }
+            let holder = IVec3::splat(5) - facing.direction();
+            chunk.set(holder.x as usize, holder.y as usize, holder.z as usize, Block::Stone);
+            assert_eq!(face_count(&chunk), 12);
         }
     }
 
