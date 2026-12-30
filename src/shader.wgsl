@@ -8,7 +8,7 @@ struct VertexIn {
     @location(2) texture: u32,
     @location(3) shade: f32, // per-face brightness so the faces are distinguishable without lighting
     @location(4) daylight: f32,
-    @location(5) torchlight: f32, // more than 1 glows
+    @location(5) glow: vec2<f32>, // from torches and from crystals
 };
 
 struct VertexOut {
@@ -18,7 +18,7 @@ struct VertexOut {
     @location(2) shade: f32,
     @location(3) world_pos: vec3<f32>,
     @location(4) daylight: f32,
-    @location(5) torchlight: f32,
+    @location(5) glow: vec2<f32>,
 };
 
 @vertex
@@ -29,7 +29,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.texture = in.texture;
     out.shade = in.shade;
     out.daylight = in.daylight;
-    out.torchlight = in.torchlight;
+    out.glow = in.glow;
     out.world_pos = in.position;
     return out;
 }
@@ -44,13 +44,14 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let nearness = saturate(1.0 - length(in.world_pos - camera.flash_pos) / 30.0);
     let light = vec3<f32>(3.0, 2.2, 1.2) * camera.flash * nearness * nearness;
     let from_sky = camera.light * in.daylight * in.daylight;
-    let from_torches = vec3<f32>(1.0, 0.74, 0.44) * 1.4 * in.torchlight * in.torchlight;
+    let glow = in.glow * in.glow;
+    let from_blocks = vec3<f32>(1.0, 0.74, 0.44) * 1.4 * glow.x + vec3<f32>(0.30, 0.78, 1.0) * 1.2 * glow.y;
     // The player carries a lantern, which only shows where it is dark.
     let lantern_reach = saturate(1.0 - distance(in.world_pos, camera.eye) / 22.0);
-    let lantern = vec3<f32>(1.0, 0.80, 0.55) * 1.1 * lantern_reach * lantern_reach * saturate(1.0 - 1.5 * max(from_sky.g, from_torches.g));
+    let lantern = vec3<f32>(1.0, 0.80, 0.55) * 1.1 * lantern_reach * lantern_reach * saturate(1.0 - 1.5 * max(from_sky.g, from_blocks.g));
     // Never completely black.
     let ambient = vec3<f32>(0.012, 0.013, 0.018);
-    var color = texel.rgb * (in.shade * (max(from_sky, from_torches) + lantern + ambient) + light);
+    var color = texel.rgb * (in.shade * (max(from_sky, from_blocks) + lantern + ambient) + light);
     if camera.bubble_radius > 0.0 {
         // Grey inside the time bubble, with a bright line where its edge meets the world.
         let outside = distance(in.world_pos, camera.bubble_pos) - camera.bubble_radius;

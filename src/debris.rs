@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use glam::{IVec2, IVec3, Vec3};
 
 use crate::{
+    blocklight::Glow,
     chunk::Block,
     mesh::{Vertex, add_cube, face_texture},
     terrain::hash,
@@ -111,8 +112,8 @@ impl Debris {
         });
     }
 
-    /// `light` returns the daylight and the torch light at a position.
-    pub fn mesh(&self, light: impl Fn(Vec3) -> (f32, f32)) -> (Vec<Vertex>, Vec<u32>) {
+    /// `light` returns the daylight and the light of torches and crystals at a position.
+    pub fn mesh(&self, light: impl Fn(Vec3) -> (f32, Glow)) -> (Vec<Vertex>, Vec<u32>) {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         for particle in &self.particles {
             // Shrinks away towards the end instead of vanishing suddenly.
@@ -174,7 +175,7 @@ mod tests {
             debris.shatter(IVec3::ZERO, Block::Dirt, Vec3::ZERO, 4, 0.0);
         }
         assert_eq!(debris.particles.len(), MAX_PARTICLES);
-        let (vertices, indices) = debris.mesh(|_| (1.0, 0.0));
+        let (vertices, indices) = debris.mesh(|_| (1.0, [0.0; 2]));
         assert_eq!((vertices.len(), indices.len()), (MAX_PARTICLES * 24, MAX_PARTICLES * 36));
         debris.update(LIFE + 0.01);
         assert!(debris.particles.is_empty());

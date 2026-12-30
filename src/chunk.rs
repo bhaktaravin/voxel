@@ -1,6 +1,6 @@
 use glam::{IVec2, IVec3, Vec3};
 
-use crate::{caves::Caves, terrain::Terrain, trees};
+use crate::{blocklight::Light, caves::Caves, ores, terrain::Terrain, trees};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Block {
@@ -11,6 +11,10 @@ pub enum Block {
     Wood,
     Leaves,
     Torch(Facing),
+    Coal,
+    Iron,
+    Gold,
+    Crystal,
 }
 
 /// Which way a torch points, away from the block that holds it.
@@ -51,8 +55,8 @@ pub struct Chunk {
     blocks: Vec<Block>,
     /// For every column, one above the highest block that keeps daylight out.
     heights: Vec<u16>,
-    /// Where the torches are, within the chunk.
-    torches: Vec<IVec3>,
+    /// Where the blocks that give off light are, within the chunk.
+    lights: Vec<IVec3>,
 }
 
 impl Block {
@@ -64,6 +68,15 @@ impl Block {
     /// Whether it fills its whole space, so you can stand on it and can't see past it.
     pub fn is_solid(self) -> bool {
         !matches!(self, Block::Air | Block::Torch(_))
+    }
+
+    /// What kind of light it gives off.
+    pub fn light(self) -> Option<Light> {
+        match self {
+            Block::Torch(_) => Some(Light::Torch),
+            Block::Crystal => Some(Light::Crystal),
+            _ => None,
+        }
     }
 
     pub fn is_torch(self) -> bool {
@@ -91,11 +104,11 @@ impl Chunk {
         Self {
             blocks: vec![Block::Air; WIDTH * HEIGHT * DEPTH],
             heights: vec![0; WIDTH * DEPTH],
-            torches: Vec::new(),
+            lights: Vec::new(),
         }
     }
 
-    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain, caves and trees.
+    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain, caves, ores and trees.
     pub fn generate(terrain: &Terrain, (cx, cz): (i32, i32)) -> Self {
         let mut chunk = Self::new();
         let origin = IVec3::new(cx * WIDTH as i32, 0, cz * DEPTH as i32);
@@ -113,6 +126,8 @@ impl Chunk {
                 }
             }
         }
+
+        ores::add_veins(&mut chunk, terrain.seed(), origin, highest);
 
         let corner = IVec2::new(origin.x, origin.z);
         let opposite = corner + IVec2::new(WIDTH as i32, DEPTH as i32) - 1;
@@ -151,12 +166,12 @@ impl Chunk {
 
     pub fn set(&mut self, x: usize, y: usize, z: usize, block: Block) {
         let old = std::mem::replace(&mut self.blocks[Self::index(x, y, z)], block);
-        if old.is_torch() != block.is_torch() {
+        if old.light().is_some() != block.light().is_some() {
             let pos = IVec3::new(x as i32, y as i32, z as i32);
-            if block.is_torch() {
-                self.torches.push(pos);
+            if block.light().is_some() {
+                self.lights.push(pos);
             } else {
-                self.torches.retain(|torch| *torch != pos);
+                self.lights.retain(|light| *light != pos);
             }
         }
         let height = self.height(x, z) as usize;
@@ -168,8 +183,12 @@ impl Chunk {
         }
     }
 
-    pub fn torches(&self) -> &[IVec3] {
-        &self.torches
+    /// The blocks in here that give off light, and what kind it is.
+    pub fn lights(&self) -> impl Iterator<Item = (IVec3, Light)> {
+        self.lights.iter().filter_map(|pos| {
+            let block = self.get(pos.x as usize, pos.y as usize, pos.z as usize);
+            Some((*pos, block.light()?))
+        })
     }
 
     /// One above the highest block in a column that keeps daylight out, or 0.
@@ -210,14 +229,15 @@ mod tests {
     }
 
     #[test]
-    fn keeps_track_of_torches() {
+    fn keeps_track_of_lights() {
         let mut chunk = Chunk::new();
         chunk.set(1, 2, 3, Block::Torch(Facing::Up));
         chunk.set(4, 5, 6, Block::Torch(Facing::East));
         chunk.set(4, 5, 6, Block::Torch(Facing::West));
-        assert_eq!(chunk.torches(), [IVec3::new(1, 2, 3), IVec3::new(4, 5, 6)]);
+        assert!(chunk.lights().eq([(IVec3::new(1, 2, 3), Light::Torch), (IVec3::new(4, 5, 6), Light::Torch)]));
         chunk.set(1, 2, 3, Block::Stone);
-        assert_eq!(chunk.torches(), [IVec3::new(4, 5, 6)]);
+        chunk.set(4, 5, 6, Block::Crystal);
+        assert!(chunk.lights().eq([(IVec3::new(4, 5, 6), Light::Crystal)]));
     }
 
     #[test]

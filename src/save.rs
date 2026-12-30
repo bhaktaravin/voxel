@@ -99,6 +99,10 @@ fn block_name(block: Block) -> &'static str {
         Block::Grass => "grass",
         Block::Wood => "wood",
         Block::Leaves => "leaves",
+        Block::Coal => "coal",
+        Block::Iron => "iron",
+        Block::Gold => "gold",
+        Block::Crystal => "crystal",
         Block::Torch(Facing::Up) => "torch",
         Block::Torch(Facing::East) => "torch-east",
         Block::Torch(Facing::West) => "torch-west",
@@ -115,6 +119,10 @@ fn block_from_name(name: &str) -> Option<Block> {
         "grass" => Some(Block::Grass),
         "wood" => Some(Block::Wood),
         "leaves" => Some(Block::Leaves),
+        "coal" => Some(Block::Coal),
+        "iron" => Some(Block::Iron),
+        "gold" => Some(Block::Gold),
+        "crystal" => Some(Block::Crystal),
         "torch" => Some(Block::Torch(Facing::Up)),
         "torch-east" => Some(Block::Torch(Facing::East)),
         "torch-west" => Some(Block::Torch(Facing::West)),
@@ -147,8 +155,9 @@ mod tests {
 
     #[test]
     fn every_block_name_can_be_read_back() {
+        let ores = [Block::Coal, Block::Iron, Block::Gold, Block::Crystal];
         let blocks = [Block::Air, Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves];
-        for block in blocks.into_iter().chain(Facing::ALL.map(Block::Torch)) {
+        for block in blocks.into_iter().chain(ores).chain(Facing::ALL.map(Block::Torch)) {
             assert_eq!(block_from_name(block_name(block)), Some(block));
         }
     }

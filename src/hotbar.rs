@@ -10,8 +10,18 @@ use crate::{
 };
 
 /// The blocks you can place, from left to right. Torches turn to suit where they are put.
-pub const BLOCKS: [Block; 6] =
-    [Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves, Block::Torch(Facing::Up)];
+pub const BLOCKS: [Block; 10] = [
+    Block::Stone,
+    Block::Dirt,
+    Block::Grass,
+    Block::Wood,
+    Block::Leaves,
+    Block::Torch(Facing::Up),
+    Block::Crystal,
+    Block::Coal,
+    Block::Iron,
+    Block::Gold,
+];
 
 /// Background, selection frame and one icon per block, at two triangles each.
 pub const VERTEX_COUNT: usize = (2 + BLOCKS.len()) * 6;
@@ -59,6 +69,10 @@ pub fn slot_for_key(key: KeyCode) -> Option<usize> {
         KeyCode::Digit4,
         KeyCode::Digit5,
         KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+        KeyCode::Digit0,
     ];
     keys.iter().position(|digit| *digit == key).filter(|slot| *slot < BLOCKS.len())
 }
@@ -126,7 +140,7 @@ mod tests {
         let icons: Vec<_> = vertices(0, (800, 600)).chunks(6).skip(2).map(|quad| quad[0].texture).collect();
         assert!(icons.iter().all(|texture| *texture != NO_TEXTURE));
         assert_eq!(slot_for_key(KeyCode::Digit1), Some(0));
-        assert_eq!(slot_for_key(KeyCode::Digit6), Some(BLOCKS.len() - 1));
+        assert_eq!(slot_for_key(KeyCode::Digit0), Some(BLOCKS.len() - 1));
         assert_eq!(slot_for_key(KeyCode::KeyW), None);
     }
 }

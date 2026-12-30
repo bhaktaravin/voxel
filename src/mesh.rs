@@ -2,10 +2,10 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec3};
 
 use crate::{
+    blocklight::{BlockLight, Glow, Light},
     chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight::SkyLight,
     textures::{self, Texture},
-    torchlight::TorchLight,
     world::{ChunkPos, World},
 };
 
@@ -20,13 +20,14 @@ pub struct Vertex {
     pub shade: f32,
     /// How much daylight gets here, from 0 to 1.
     pub daylight: f32,
-    /// The same for torch light. More than 1 glows.
-    pub torchlight: f32,
+    /// The same for the light of torches and crystals. More than 1 is brighter than anything
+    /// they shine on.
+    pub glow: Glow,
 }
 
 impl Vertex {
     const ATTRIBS: [wgpu::VertexAttribute; 6] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32, 5 => Float32];
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32, 5 => Float32x2];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -75,14 +76,19 @@ pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
         Block::Leaves => Some(Texture::Leaves),
         // Only for the pieces of a broken one: whole torches aren't cubes.
         Block::Torch(_) => Some(Texture::WoodSide),
+        Block::Coal => Some(Texture::Coal),
+        Block::Iron => Some(Texture::Iron),
+        Block::Gold => Some(Texture::Gold),
+        Block::Crystal => Some(Texture::Crystal),
     }
 }
 
 /// A torch's width and height in pixels.
 const TORCH_WIDTH: f32 = 2.0;
 const TORCH_HEIGHT: f32 = 10.0;
-/// How brightly a torch itself is drawn.
-const TORCH_GLOW: f32 = 1.2;
+/// How brightly torches and crystals themselves are drawn.
+const TORCH_GLOW: Glow = [1.2, 0.0];
+const CRYSTAL_GLOW: Glow = [0.0, 1.2];
 
 /// Adds a torch, which stands upright or leans away from a wall. `corner` is the lowest corner
 /// of its block.
@@ -117,7 +123,7 @@ fn add_torch(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, corner: Vec3, f
                 texture: Texture::Torch as u32,
                 shade: 1.0,
                 daylight: 0.0,
-                torchlight: TORCH_GLOW,
+                glow: TORCH_GLOW,
             });
         }
         indices.extend_from_slice(&[start, start + 1, start + 2, start, start + 2, start + 3]);
@@ -130,7 +136,7 @@ pub fn add_cube(
     indices: &mut Vec<u32>,
     centre: Vec3,
     size: f32,
-    (daylight, torchlight): (f32, f32),
+    (daylight, glow): (f32, Glow),
     texture: impl Fn([i32; 3]) -> Option<Texture>,
 ) {
     for face in &FACES {
@@ -143,7 +149,7 @@ pub fn add_cube(
                 texture: texture as u32,
                 shade: face.shade,
                 daylight,
-                torchlight,
+                glow,
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -155,7 +161,7 @@ pub fn add_cube(
 /// in `world`. Vertex positions are world positions.
 pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vertex>, Vec<u32>) {
     let sky_light = SkyLight::new(world, (cx, cz), chunk);
-    let torch_light = TorchLight::new(world, (cx, cz), chunk);
+    let block_light = BlockLight::new(world, (cx, cz), chunk);
     let (origin_x, origin_z) = (cx * WIDTH as i32, cz * DEPTH as i32);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -192,12 +198,15 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                             texture: texture as u32,
                             shade: face.shade,
                             daylight,
-                            torchlight: torch_light.at_corner(
-                                IVec3::new(nx, ny, nz),
-                                // Zero along the direction the face looks in.
-                                Vec3::new(corner_x - 0.5, corner_y - 0.5, corner_z - 0.5)
-                                    * (1.0 - Vec3::from_array(face.normal.map(|n| n as f32)).abs()),
-                            ),
+                            glow: match block.light() {
+                                Some(Light::Crystal) => CRYSTAL_GLOW,
+                                _ => block_light.at_corner(
+                                    IVec3::new(nx, ny, nz),
+                                    // Zero along the direction the face looks in.
+                                    Vec3::new(corner_x - 0.5, corner_y - 0.5, corner_z - 0.5)
+                                        * (1.0 - Vec3::from_array(face.normal.map(|n| n as f32)).abs()),
+                                ),
+                            },
                         });
                     }
                     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);

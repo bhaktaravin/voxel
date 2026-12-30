@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use glam::{IVec3, Vec3};
 
 use crate::{
+    blocklight::Light,
     chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight,
     terrain::Terrain,
-    torchlight,
 };
 
 /// A chunk's (x, z) position, counted in chunks rather than blocks.
@@ -136,18 +136,15 @@ impl World {
         }
         self.remember_edit(pos, block);
         let old = self.get(pos.x, pos.y, pos.z);
-        let affects_torchlight =
-            old.is_torch() || block.is_torch() || old.blocks_light() != block.blocks_light();
-        let torch_before = self.nearest_torch(pos);
+        let affects_lights = old.light() != block.light() || old.blocks_light() != block.blocks_light();
+        let reach_before = if affects_lights { self.light_reach(pos) } else { 0 };
         let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return Vec::new() };
         let height = chunk.height(x, z);
         chunk.set(x, pos.y as usize, z, block);
         // How far from here the light may change, plus one for the faces that look at it.
         let mut reach = if chunk.height(x, z) != height { skylight::REACH as i32 + 1 } else { 0 };
-        if affects_torchlight {
-            for distance in [torch_before, self.nearest_torch(pos)].into_iter().flatten() {
-                reach = reach.max(torchlight::LEVEL - distance + 1);
-            }
+        if affects_lights {
+            reach = reach.max(reach_before).max(self.light_reach(pos));
         }
         if reach > 1 {
             let (first, last) = (chunk_at(pos.x - reach, pos.z - reach), chunk_at(pos.x + reach, pos.z + reach));
@@ -166,17 +163,20 @@ impl World {
         dirty
     }
 
-    /// The number of steps to the nearest torch, counting only the chunks around.
-    pub fn nearest_torch(&self, pos: IVec3) -> Option<i32> {
+    /// All torches and crystals in the chunks around a position.
+    pub fn lights_around(&self, pos: IVec3) -> impl Iterator<Item = (IVec3, Light)> {
         let (cx, cz) = chunk_at(pos.x, pos.z);
-        (0..9)
-            .map(|i| (cx + i % 3 - 1, cz + i / 3 - 1))
-            .filter_map(|(x, z)| {
-                let corner = IVec3::new(x * WIDTH as i32, 0, z * DEPTH as i32);
-                let torches = self.chunks.get(&(x, z))?.torches();
-                torches.iter().map(|torch| (corner + *torch - pos).abs().element_sum()).min()
-            })
-            .min()
+        (0..9).map(move |i| (cx + i % 3 - 1, cz + i / 3 - 1)).flat_map(|(x, z)| {
+            let corner = IVec3::new(x * WIDTH as i32, 0, z * DEPTH as i32);
+            let lights = self.chunks.get(&(x, z)).into_iter().flat_map(|chunk| chunk.lights());
+            lights.map(move |(light, kind)| (corner + light, kind))
+        })
+    }
+
+    /// How far the light that arrives at a position may go on from there, plus one.
+    fn light_reach(&self, pos: IVec3) -> i32 {
+        let reach = |(light, kind): (IVec3, Light)| kind.level() - (light - pos).abs().element_sum() + 1;
+        self.lights_around(pos).map(reach).max().unwrap_or(0)
     }
 
     /// The torches that are held by the block at a position.

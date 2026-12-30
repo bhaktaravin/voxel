@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 9] = [
+pub const ALL: [Texture; 13] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -14,6 +14,10 @@ pub const ALL: [Texture; 9] = [
     Texture::Leaves,
     Texture::Fire,
     Texture::Torch,
+    Texture::Coal,
+    Texture::Iron,
+    Texture::Gold,
+    Texture::Crystal,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -28,6 +32,10 @@ pub enum Texture {
     Fire,
     /// A picture of a whole torch, standing on the bottom edge.
     Torch,
+    Coal,
+    Iron,
+    Gold,
+    Crystal,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -38,6 +46,11 @@ const WOOD: [u8; 3] = [186, 148, 92];
 const LEAVES: [u8; 3] = [58, 122, 40];
 const FLAME: [u8; 3] = [255, 140, 30];
 const HOT_FLAME: [u8; 3] = [255, 235, 140];
+const COAL: [u8; 3] = [38, 38, 42];
+const IRON: [u8; 3] = [222, 170, 136];
+const GOLD: [u8; 3] = [255, 214, 66];
+const CRYSTAL: [u8; 3] = [120, 205, 245];
+const CRYSTAL_EDGE: [u8; 3] = [235, 252, 255];
 const TORCH_BACKGROUND: [u8; 3] = [44, 46, 54];
 const LEAVES_SHADOW: [u8; 3] = [36, 82, 26];
 
@@ -75,8 +88,30 @@ impl Texture {
                 (7..=8, 9..) => (WOOD, noise(6, x, y)),
                 _ => (TORCH_BACKGROUND, 1.0),
             },
+            Texture::Coal => ore(COAL, 11, x, y),
+            Texture::Iron => ore(IRON, 12, x, y),
+            Texture::Gold => ore(GOLD, 13, x, y),
+            // Slanted facets with bright edges between them.
+            Texture::Crystal => match (x + y * 2) % 8 {
+                0 => (CRYSTAL_EDGE, 1.0),
+                step if (x + SIZE - y) % 7 == 0 && step > 2 => (CRYSTAL_EDGE, 0.6),
+                _ => (CRYSTAL, noise(14, (x + y * 2) / 8, (x + SIZE - y) / 7)),
+            },
         };
         color.map(|channel| (channel as f32 * (0.75 + 0.25 * brightness)) as u8)
+    }
+}
+
+/// Stone with lumps of something else in it.
+fn ore(lump: [u8; 3], seed: u32, x: u32, y: u32) -> ([u8; 3], f32) {
+    // Each quarter has a lump of its own, shifted a little so they don't line up.
+    let (column, row) = (x / 8, y / 8);
+    let shift = |n: u32| (noise(seed + n, column, row) * 2.99) as f32;
+    let (dx, dy) = ((x % 8) as f32 - 2.5 - shift(20), (y % 8) as f32 - 2.5 - shift(40));
+    if dx.abs() + dy.abs() * 1.3 < 2.2 + noise(seed, x, y) * 0.9 {
+        (lump, noise(seed + 60, x, y))
+    } else {
+        (STONE, noise(1, (x + y * 5) / 3 % SIZE, y))
     }
 }
 

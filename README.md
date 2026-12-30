@@ -19,6 +19,8 @@ explosions, and a key that rewinds time.
   up what is close to you.
 - **Torches** to light up caves and houses. They stand on the floor or hang on walls, and
   their light goes around corners but not through walls.
+- **Ores** hidden in the stone: coal and iron, gold further down, and crystals that light up
+  the deepest caves.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
 - **Automatic saving** of every change, including your place in the timeline.
@@ -57,7 +59,7 @@ Click the window to capture the mouse, and press Esc to release it.
 | F | Switch between walking and flying |
 | Left click | Break a block |
 | Right click | Place the selected block |
-| 1 – 6 | Select stone, dirt, grass, wood, leaves or torches |
+| 1 – 9, 0 | Select stone, dirt, grass, wood, leaves, torches, crystal, coal, iron or gold |
 | E | Set off an explosion where you are looking |
 | R (hold) | Rewind time |
 | T (hold) | Go forward in time again |
@@ -86,6 +88,7 @@ There is no settings menu. These are constants at the top of the source files:
 | Walking and flying speed, gravity, jump strength | `src/player.rs` |
 | Height of plains and mountains | `src/terrain.rs` |
 | Size and number of caves | `src/caves.rs` |
+| How common each ore is, and how deep | `src/ores.rs` |
 | How many trees there are | `src/trees.rs` |
 | Size of explosions | `src/explosion.rs` |
 | Length of a day | `src/daylight.rs` |
@@ -97,11 +100,11 @@ There is no settings menu. These are constants at the top of the source files:
 |---|---|
 | `main.rs` | Window, input, and what happens each frame |
 | `world.rs`, `chunk.rs` | Stores blocks in chunks of 16 × 256 × 16, and finds the block you point at |
-| `terrain.rs`, `caves.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
+| `terrain.rs`, `caves.rs`, `ores.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
 | `loader.rs` | Loads chunks around you, nearest first, a little each frame |
 | `mesh.rs` | Turns chunks into triangles, leaving out faces nobody can see |
 | `skylight.rs` | Works out how much daylight reaches under roofs and into caves |
-| `torchlight.rs` | Spreads the light of torches from block to block |
+| `blocklight.rs` | Spreads the light of torches and crystals from block to block |
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `player.rs` | Movement and collision |
