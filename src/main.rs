@@ -1,6 +1,7 @@
 mod camera;
 mod mesh;
 mod player;
+mod explosion;
 mod history;
 mod hotbar;
 mod loader;
@@ -18,6 +19,7 @@ use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
 use camera::Camera;
 use chunk::Block;
 use glam::{IVec3, Vec3};
+use explosion::Explosion;
 use history::{Event, History};
 use loader::{ChunkLoader, Step};
 use player::Player;
@@ -44,8 +46,11 @@ const SEED: u32 = 1;
 /// How far away blocks can be broken and placed.
 const REACH: f32 = 8.0;
 
+/// How far away explosions can be set off.
+const BLAST_RANGE: f32 = 120.0;
+
 /// The most edits per second to undo or redo while a time travel key is held.
-const MAX_TRAVEL_SPEED: f32 = 60.0;
+const MAX_TRAVEL_SPEED: f32 = 400.0;
 
 /// Seconds for the world to lose its colour when time travel starts.
 const GREY_FADE: f32 = 0.25;
@@ -64,6 +69,7 @@ struct State {
     /// `None` if the save file couldn't be opened.
     save: Option<Save>,
     history: History,
+    explosions: Vec<Explosion>,
     /// Seconds spent in the current stretch of time travel.
     travel_time: f32,
     /// Edits due to be undone or redone, counting fractions.
@@ -96,7 +102,7 @@ impl ApplicationHandler for App {
             pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
 
         let (save, history) = open_save();
-        let mut world = World::new(SEED, history.past().to_vec());
+        let mut world = World::new(SEED, history.past().collect());
         let player = Player::new(spawn_point(&mut world));
         let camera = Camera::new(player.eye(), renderer.aspect());
         self.state = Some(State {
@@ -108,6 +114,7 @@ impl ApplicationHandler for App {
             loader: ChunkLoader::new(VIEW_DISTANCE),
             save,
             history,
+            explosions: Vec::new(),
             travel_time: 0.0,
             pending_edits: 1.0,
             greyness: 0.0,
@@ -135,6 +142,7 @@ impl ApplicationHandler for App {
                         set_mouse_grab(state, false);
                     }
                     match code {
+                        KeyCode::KeyE if !repeat => explode(state),
                         KeyCode::KeyF if !repeat => state.player.toggle_flying(),
                         _ => {
                             if let Some(slot) = hotbar::slot_for_key(code) {
@@ -170,6 +178,7 @@ impl ApplicationHandler for App {
                     state.player = Player::new(spawn_point(&mut state.world));
                 }
                 travel_in_time(state, dt);
+                update_explosions(state, dt);
                 load_chunks(state);
                 state.camera.position = state.player.eye();
                 state.renderer.render(&state.camera, state.loader.loaded_radius(), state.selected, state.greyness);
@@ -242,15 +251,33 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
     }
 }
 
-/// Changes a block on behalf of the player.
-fn set_block(state: &mut State, pos: IVec3, block: Block) {
-    if !is_valid_height(pos.y) {
-        return;
+/// Changes blocks on behalf of the player.
+fn set_blocks(state: &mut State, positions: &[IVec3], block: Block) {
+    let mut changed = HashSet::new(); // each chunk is redrawn once, however many edits it had
+    for pos in positions.iter().filter(|pos| is_valid_height(pos.y)) {
+        changed.extend(state.world.set(*pos, block));
+        state.history.edit(*pos, block);
+        record(state, Event::Edit(*pos, block));
     }
-    let changed = state.world.set(pos, block);
     redraw_chunks(state, changed);
-    state.history.edit(pos, block);
-    record(state, Event::Edit(pos, block));
+}
+
+/// Starts an explosion where the player is looking.
+fn explode(state: &mut State) {
+    if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE) {
+        state.explosions.push(Explosion::new(&state.world, hit.block));
+    }
+}
+
+fn update_explosions(state: &mut State, dt: f32) {
+    let mut destroyed = Vec::new();
+    for explosion in &mut state.explosions {
+        destroyed.extend(explosion.advance(dt));
+    }
+    state.explosions.retain(|explosion| !explosion.is_over());
+    // Another explosion or the player may have got to some of them first.
+    destroyed.retain(|pos| state.world.get(pos.x, pos.y, pos.z) != Block::Air);
+    set_blocks(state, &destroyed, Block::Air);
 }
 
 fn redraw_chunks(state: &mut State, chunks: impl IntoIterator<Item = ChunkPos>) {
@@ -275,7 +302,7 @@ fn travel_in_time(state: &mut State, dt: f32) {
     let back = state.keys_down.contains(&KeyCode::KeyR);
     let forward = state.keys_down.contains(&KeyCode::KeyT);
     let travelling = match (back, forward) {
-        (true, false) => !state.history.past().is_empty(),
+        (true, false) => state.history.has_past(),
         (false, true) => state.history.has_future(),
         _ => false,
     };
@@ -284,13 +311,17 @@ fn travel_in_time(state: &mut State, dt: f32) {
     state.greyness = (state.greyness + fade).clamp(0.0, 1.0);
     if !travelling {
         state.travel_time = 0.0;
+        state.world.forget_originals();
         state.pending_edits = 1.0; // so that a short tap moves by one edit
         return;
     }
 
+    state.explosions.clear(); // whatever they were still going to do now never happens
     state.travel_time += dt;
-    state.pending_edits += (8.0 + 20.0 * state.travel_time).min(MAX_TRAVEL_SPEED) * dt;
-    let mut changed = HashSet::new(); // each chunk is redrawn once, however many edits it had
+    // Slow enough at first to undo a single block, but quick to get through a crater.
+    let speed = 8.0 + 20.0 * state.travel_time + 100.0 * state.travel_time.powi(2);
+    state.pending_edits += speed.min(MAX_TRAVEL_SPEED) * dt;
+    let mut changed = HashSet::new();
     while state.pending_edits >= 1.0 {
         state.pending_edits -= 1.0;
         let step = if back {
@@ -310,7 +341,7 @@ fn travel_in_time(state: &mut State, dt: f32) {
 
 fn break_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
-        set_block(state, hit.block, Block::Air);
+        set_blocks(state, &[hit.block], Block::Air);
     }
 }
 
@@ -319,7 +350,7 @@ fn place_block(state: &mut State) {
         let target = hit.block + hit.normal;
         // Don't place blocks inside the player.
         if !state.player.overlaps(target) {
-            set_block(state, target, hotbar::BLOCKS[state.selected]);
+            set_blocks(state, &[target], hotbar::BLOCKS[state.selected]);
         }
     }
 }

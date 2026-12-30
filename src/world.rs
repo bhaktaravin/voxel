@@ -31,12 +31,19 @@ pub struct World {
     chunks: HashMap<ChunkPos, Chunk>,
     /// Every block the player has changed, including in chunks that aren't loaded.
     edits: HashMap<ChunkPos, HashMap<IVec3, Block>>,
+    /// Chunks as they were generated, kept by `original` in case it is asked again.
+    originals: HashMap<ChunkPos, Chunk>,
 }
 
 impl World {
     /// Starts with no chunks loaded. `edits` are applied in order as their chunks are loaded.
     pub fn new(seed: u32, edits: Vec<(IVec3, Block)>) -> Self {
-        let mut world = Self { terrain: Terrain::new(seed), chunks: HashMap::new(), edits: HashMap::new() };
+        let mut world = Self {
+            terrain: Terrain::new(seed),
+            chunks: HashMap::new(),
+            edits: HashMap::new(),
+            originals: HashMap::new(),
+        };
         for (pos, block) in edits {
             if is_valid_height(pos.y) {
                 world.remember_edit(pos, block);
@@ -64,13 +71,21 @@ impl World {
         true
     }
 
-    /// The block that was generated at a position, before any edits. Slow: it generates the
-    /// whole chunk to find out.
-    pub fn original(&self, pos: IVec3) -> Block {
+    /// The block that was generated at a position, before any edits. The first time
+    /// for each chunk is slow, because it has to be generated again.
+    pub fn original(&mut self, pos: IVec3) -> Block {
         let (x, z) = local(pos);
-        Chunk::generate(&self.terrain, chunk_at(pos.x, pos.z))
+        let chunk_pos = chunk_at(pos.x, pos.z);
+        self.originals
+            .entry(chunk_pos)
+            .or_insert_with(|| Chunk::generate(&self.terrain, chunk_pos))
             .try_get(x as i32, pos.y, z as i32)
             .unwrap_or(Block::Air)
+    }
+
+    /// Frees the memory used by `original`.
+    pub fn forget_originals(&mut self) {
+        self.originals.clear();
     }
 
     pub fn unload_except(&mut self, keep: impl Fn(&ChunkPos) -> bool) {

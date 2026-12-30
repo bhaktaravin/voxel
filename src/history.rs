@@ -1,5 +1,7 @@
 //! The timeline of the player's edits, which can be played backwards and forwards.
 
+use std::collections::HashMap;
+
 use glam::IVec3;
 
 use crate::chunk::Block;
@@ -15,12 +17,21 @@ pub enum Event {
     Redo,
 }
 
+struct Edit {
+    pos: IVec3,
+    block: Block,
+    /// Index of the edit before this one in the same position.
+    previous: Option<usize>,
+}
+
 #[derive(Default)]
 pub struct History {
-    edits: Vec<(IVec3, Block)>,
+    edits: Vec<Edit>,
     /// How many of `edits` have happened at the current point in time. The rest are the
     /// future: they were undone, but can still be redone.
     now: usize,
+    /// Index of the last edit in each position, at the current point in time.
+    latest: HashMap<IVec3, usize>,
 }
 
 impl History {
@@ -37,8 +48,12 @@ impl History {
     }
 
     /// The edits that make up the present, oldest first.
-    pub fn past(&self) -> &[(IVec3, Block)] {
-        &self.edits[..self.now]
+    pub fn past(&self) -> impl ExactSizeIterator<Item = (IVec3, Block)> {
+        self.edits[..self.now].iter().map(|edit| (edit.pos, edit.block))
+    }
+
+    pub fn has_past(&self) -> bool {
+        self.now > 0
     }
 
     pub fn has_future(&self) -> bool {
@@ -48,24 +63,29 @@ impl History {
     /// Adds an edit. Changing the past replaces the old future.
     pub fn edit(&mut self, pos: IVec3, block: Block) {
         self.edits.truncate(self.now);
-        self.edits.push((pos, block));
+        let previous = self.latest.insert(pos, self.now);
+        self.edits.push(Edit { pos, block, previous });
         self.now += 1;
     }
 
     /// Goes back by one edit. Returns the position it changed and the block an earlier edit
     /// had put there, or `None` in its place if the block was still the original one.
     pub fn undo(&mut self) -> Option<(IVec3, Option<Block>)> {
-        let (pos, _) = *self.past().last()?;
-        self.now -= 1;
-        let earlier = self.past().iter().rev().find(|(earlier, _)| *earlier == pos);
-        Some((pos, earlier.map(|(_, block)| *block)))
+        self.now = self.now.checked_sub(1)?;
+        let Edit { pos, previous, .. } = self.edits[self.now];
+        match previous {
+            Some(index) => self.latest.insert(pos, index),
+            None => self.latest.remove(&pos),
+        };
+        Some((pos, previous.map(|index| self.edits[index].block)))
     }
 
     /// Goes forward by one edit and returns it.
     pub fn redo(&mut self) -> Option<(IVec3, Block)> {
-        let edit = *self.edits.get(self.now)?;
+        let Edit { pos, block, .. } = *self.edits.get(self.now)?;
+        self.latest.insert(pos, self.now);
         self.now += 1;
-        Some(edit)
+        Some((pos, block))
     }
 }
 
@@ -97,7 +117,7 @@ mod tests {
         use Event::*;
         let events = [Edit(A, Block::Stone), Edit(B, Block::Dirt), Undo, Edit(B, Block::Wood), Redo];
         let history = History::from_events(&events);
-        assert_eq!(history.past(), [(A, Block::Stone), (B, Block::Wood)]);
+        assert!(history.past().eq([(A, Block::Stone), (B, Block::Wood)]));
         assert!(!history.has_future());
     }
 
