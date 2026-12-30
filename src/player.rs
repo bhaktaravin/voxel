@@ -18,6 +18,10 @@ const GRAVITY: f32 = 28.0;
 const JUMP_SPEED: f32 = 8.4; // about 1.25 blocks high
 const MAX_FALL_SPEED: f32 = 60.0;
 
+/// How quickly being thrown sideways wears off, on the ground and in the air.
+const GROUND_DRAG: f32 = 8.0;
+const AIR_DRAG: f32 = 1.0;
+
 /// Slack for float rounding, so a body resting against a block doesn't count as inside it.
 const EPSILON: f32 = 1e-3;
 
@@ -27,12 +31,14 @@ pub struct Player {
     pub feet: Vec3,
     pub flying: bool,
     fall_velocity: f32, // positive = up
+    /// Sideways speed from being thrown, on top of walking or flying.
+    push: Vec3,
     on_ground: bool,
 }
 
 impl Player {
     pub fn new(feet: Vec3) -> Self {
-        Self { feet, flying: false, fall_velocity: 0.0, on_ground: false }
+        Self { feet, flying: false, fall_velocity: 0.0, push: Vec3::ZERO, on_ground: false }
     }
 
     pub fn eye(&self) -> Vec3 {
@@ -50,6 +56,19 @@ impl Player {
         let (min, max) = self.bounds();
         let block = block.as_vec3();
         (min + EPSILON).cmplt(block + 1.0).all() && (max - EPSILON).cmpgt(block).all()
+    }
+
+    /// Throws the body away from a blast, harder the closer it is, up to `range` blocks away.
+    pub fn knock_back(&mut self, blast: Vec3, range: f32, speed: f32) {
+        let away = self.feet + Vec3::Y * HEIGHT / 2.0 - blast;
+        let strength = speed * (1.0 - away.length() / range).max(0.0);
+        let velocity = away.normalize_or(Vec3::Y) * strength;
+        self.push += velocity.with_y(0.0);
+        if !self.flying {
+            // Some extra lift, or the ground would stop most of it.
+            self.fall_velocity += velocity.y.max(0.0) * 0.5 + strength * 0.4;
+            self.on_ground = false;
+        }
     }
 
     /// If blocks have appeared where the body is, lifts it to the first free spot above.
@@ -78,7 +97,7 @@ impl Player {
         let walk = forward * axis(KeyCode::KeyW, KeyCode::KeyS) + right * axis(KeyCode::KeyD, KeyCode::KeyA);
         let sprinting = keys.contains(&KeyCode::ControlLeft);
 
-        let motion = if self.flying {
+        let mut motion = if self.flying {
             let dir = walk + Vec3::Y * axis(KeyCode::Space, KeyCode::ShiftLeft);
             dir.normalize_or_zero() * FLY_SPEED * if sprinting { FLY_SPRINT } else { 1.0 } * dt
         } else {
@@ -93,11 +112,21 @@ impl Player {
             (walk.normalize_or_zero() * speed + Vec3::Y * vertical) * dt
         };
 
+        // The exact distance covered while slowing down, so frame rate doesn't matter.
+        let drag = if self.on_ground { GROUND_DRAG } else { AIR_DRAG };
+        let slowdown = (-drag * dt).exp();
+        motion += self.push * (1.0 - slowdown) / drag;
+        self.push *= slowdown;
+
         // One axis at a time, so walking into a wall at an angle slides along it.
         let vertical = self.sweep(world, 1, motion.y);
         self.feet.y += vertical;
         for axis in [0, 2] {
-            self.feet[axis] += self.sweep(world, axis, motion[axis]);
+            let moved = self.sweep(world, axis, motion[axis]);
+            self.feet[axis] += moved;
+            if moved != motion[axis] {
+                self.push[axis] = 0.0; // hit a wall
+            }
         }
 
         let blocked = vertical != motion.y;
@@ -255,6 +284,34 @@ mod tests {
         assert_eq!(player.feet.y, 20.0);
         run(&mut player, &world, &[KeyCode::ShiftLeft, KeyCode::ControlLeft], 0.1, 2.0);
         assert_near(player.feet.y, 10.0);
+    }
+
+    #[test]
+    fn blasts_throw_you_away_but_not_through_walls() {
+        let mut world = floor();
+        let throw = |world: &World, blast: Vec3| {
+            let mut player = Player::new(Vec3::new(0.5, 10.0, 0.5));
+            run(&mut player, world, &[], DT, 0.1);
+            player.knock_back(blast, 14.0, 24.0);
+            let mut top = 0f32;
+            for _ in 0..240 {
+                player.update(world, &HashSet::new(), 0.0, DT);
+                top = top.max(player.feet.y);
+            }
+            (player, top)
+        };
+        let (player, top) = throw(&world, Vec3::new(-2.5, 10.0, 0.5));
+        assert!(player.feet.x > 5.0 && player.feet.x < 15.0, "thrown to {}", player.feet.x);
+        assert!(top > 11.0 && player.on_ground && player.push.length() < 0.01);
+        assert_near(throw(&world, Vec3::new(-14.0, 10.0, 0.5)).0.feet.x, 0.5); // out of range
+
+        for y in 10..30 {
+            for z in -16..16 {
+                world.set(IVec3::new(3, y, z), Block::Stone);
+            }
+        }
+        let (player, _) = throw(&world, Vec3::new(-2.5, 10.0, 0.5));
+        assert_near(player.feet.x, 3.0 - HALF_WIDTH);
     }
 
     #[test]

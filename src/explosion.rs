@@ -1,6 +1,6 @@
 //! Explosions, which eat outwards into the world over a fraction of a second.
 
-use glam::{IVec2, IVec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use crate::{chunk::Block, terrain::hash, world::World};
 
@@ -12,6 +12,7 @@ const ROUGHNESS: f32 = 1.5;
 const SPEED: f32 = 18.0;
 
 pub struct Explosion {
+    pub centre: Vec3,
     /// Blocks still to be destroyed and their distance from the centre, furthest first.
     remaining: Vec<(f32, IVec3)>,
     /// How far from the centre it has got.
@@ -38,7 +39,7 @@ impl Explosion {
             }
         }
         remaining.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Self { remaining, reach: 0.0 }
+        Self { centre: centre.as_vec3() + 0.5, remaining, reach: 0.0 }
     }
 
     /// Lets time pass and returns the blocks destroyed meanwhile, nearest first.

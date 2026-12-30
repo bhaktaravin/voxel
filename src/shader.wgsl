@@ -6,6 +6,8 @@ struct Camera {
     fog_color: vec3<f32>,
     fog_end: f32,
     greyness: f32, // 0 = full colour, 1 = black and white
+    flash_pos: vec3<f32>,
+    flash: f32, // brightness of an explosion's light
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -46,7 +48,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // clear when you look down from high up.
     let distance = length(in.world_pos.xz - camera.eye.xz);
     let fog = smoothstep(camera.fog_start, camera.fog_end, distance);
-    let color = texel.rgb * in.shade;
+    let nearness = saturate(1.0 - length(in.world_pos - camera.flash_pos) / 30.0);
+    let light = vec3<f32>(3.0, 2.2, 1.2) * camera.flash * nearness * nearness;
+    let color = texel.rgb * (in.shade + light);
     let grey = vec3<f32>(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)));
     // fog_color has already lost its colour on the way here.
     return vec4<f32>(mix(mix(color, grey, camera.greyness), camera.fog_color, fog), 1.0);

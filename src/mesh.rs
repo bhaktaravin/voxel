@@ -1,4 +1,5 @@
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 
 use crate::{
     chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
@@ -69,6 +70,29 @@ pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
     }
 }
 
+/// Adds a cube of any size, with its textures cropped so their pixels stay the usual size.
+pub fn add_cube(
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    centre: Vec3,
+    size: f32,
+    texture: impl Fn([i32; 3]) -> Option<Texture>,
+) {
+    for face in &FACES {
+        let Some(texture) = texture(face.normal) else { continue };
+        let base = vertices.len() as u32;
+        for (corner, uv) in face.corners.into_iter().zip(FACE_UVS) {
+            vertices.push(Vertex {
+                position: (centre + (Vec3::from_array(corner) - 0.5) * size).to_array(),
+                uv: uv.map(|coordinate| coordinate * size.min(1.0)),
+                texture: texture as u32,
+                shade: face.shade,
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
 /// Builds the visible surface of a chunk: a face is emitted only where a solid block
 /// touches air. Blocks on the chunk's border are checked against the neighbouring chunk
 /// in `world`. Vertex positions are world positions.
@@ -115,7 +139,6 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
 
     fn face_count(chunk: &Chunk) -> usize {
         let (vertices, indices) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), chunk);

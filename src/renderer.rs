@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 use wgpu::util::DeviceExt;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
@@ -21,7 +22,7 @@ const SKY_COLOR: [f32; 3] = [0.47, 0.65, 1.0];
 const FOG_START: f32 = 0.6;
 
 /// Matches `Camera` in shader.wgsl. Each `vec3` there is padded to 16 bytes, which the
-/// single number after it fills up, and so is the whole struct.
+/// single number after it fills up. `padding` does the same for `greyness`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
@@ -32,10 +33,25 @@ struct CameraUniform {
     fog_end: f32,
     greyness: f32,
     padding: [f32; 3],
+    flash_pos: [f32; 3],
+    flash: f32,
 }
 
-/// One chunk's mesh on the GPU.
-struct ChunkBuffers {
+/// What to draw in a frame, apart from the meshes.
+pub struct View<'a> {
+    pub camera: &'a Camera,
+    /// Nothing further away than this many blocks can be seen.
+    pub fog_end: f32,
+    /// The hotbar slot to highlight.
+    pub selected: usize,
+    /// Drains the colour from the world, from 0 to 1.
+    pub greyness: f32,
+    /// Position and brightness of an explosion's light.
+    pub flash: (Vec3, f32),
+}
+
+/// One mesh on the GPU.
+struct MeshBuffers {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -55,7 +71,8 @@ pub struct Renderer {
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
-    chunks: HashMap<ChunkPos, ChunkBuffers>,
+    chunks: HashMap<ChunkPos, MeshBuffers>,
+    debris: Option<MeshBuffers>,
 }
 
 impl Renderer {
@@ -337,25 +354,37 @@ impl Renderer {
             camera_bind_group,
             texture_bind_group,
             chunks: HashMap::new(),
+            debris: None,
         }
     }
 
     /// Uploads a chunk's mesh, replacing any earlier one at the same position.
     pub fn set_chunk_mesh(&mut self, pos: ChunkPos, vertices: &[Vertex], indices: &[u32]) {
+        match self.upload(vertices, indices) {
+            Some(buffers) => self.chunks.insert(pos, buffers),
+            None => self.chunks.remove(&pos),
+        };
+    }
+
+    /// Replaces the mesh of everything flying through the air.
+    pub fn set_debris_mesh(&mut self, vertices: &[Vertex], indices: &[u32]) {
+        self.debris = self.upload(vertices, indices);
+    }
+
+    /// Returns `None` if there is nothing to draw.
+    fn upload(&self, vertices: &[Vertex], indices: &[u32]) -> Option<MeshBuffers> {
         if indices.is_empty() {
-            self.chunks.remove(&pos); // nothing to draw
-            return;
+            return None;
         }
         let buffer = |label, contents, usage| {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
         };
-        let buffers = ChunkBuffers {
-            vertices: buffer("chunk vertices", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
-            indices: buffer("chunk indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
+        Some(MeshBuffers {
+            vertices: buffer("mesh vertices", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
+            indices: buffer("mesh indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
             index_count: indices.len() as u32,
-        };
-        self.chunks.insert(pos, buffers);
+        })
     }
 
     /// Frees the meshes of all other chunks.
@@ -377,9 +406,8 @@ impl Renderer {
         self.config.width as f32 / self.config.height as f32
     }
 
-    /// Nothing beyond `fog_end` blocks from the camera can be seen. `selected` is the hotbar
-    /// slot to highlight. `greyness` drains the colour from the world, from 0 to 1.
-    pub fn render(&mut self, camera: &Camera, fog_end: f32, selected: usize, greyness: f32) {
+    pub fn render(&mut self, view: &View) {
+        let View { camera, fog_end, selected, greyness, flash } = *view;
         let [r, g, b] = SKY_COLOR;
         let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         let sky = SKY_COLOR.map(|channel| channel + (grey - channel) * greyness);
@@ -391,6 +419,8 @@ impl Renderer {
             fog_end,
             greyness,
             padding: [0.0; 3],
+            flash_pos: flash.0.to_array(),
+            flash: flash.1,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let hotbar = hotbar::vertices(selected, (self.config.width, self.config.height));
@@ -442,10 +472,10 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_bind_group(1, &self.texture_bind_group, &[]);
-            for chunk in self.chunks.values() {
-                pass.set_vertex_buffer(0, chunk.vertices.slice(..));
-                pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+            for mesh in self.chunks.values().chain(&self.debris) {
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
 
             pass.set_pipeline(&self.hotbar_pipeline);

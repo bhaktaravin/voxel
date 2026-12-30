@@ -1,6 +1,7 @@
 mod camera;
 mod mesh;
 mod player;
+mod debris;
 mod explosion;
 mod history;
 mod hotbar;
@@ -19,11 +20,12 @@ use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
 use camera::Camera;
 use chunk::Block;
 use glam::{IVec3, Vec3};
+use debris::Debris;
 use explosion::Explosion;
 use history::{Event, History};
 use loader::{ChunkLoader, Step};
 use player::Player;
-use renderer::Renderer;
+use renderer::{Renderer, View};
 use save::Save;
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
@@ -49,6 +51,13 @@ const REACH: f32 = 8.0;
 /// How far away explosions can be set off.
 const BLAST_RANGE: f32 = 120.0;
 
+/// How far away a blast can throw you, and how fast at its centre.
+const SHOCKWAVE_RANGE: f32 = 14.0;
+const SHOCKWAVE_SPEED: f32 = 24.0;
+
+/// Seconds the light of an explosion takes to fade.
+const FLASH_TIME: f32 = 0.35;
+
 /// The most edits per second to undo or redo while a time travel key is held.
 const MAX_TRAVEL_SPEED: f32 = 400.0;
 
@@ -70,10 +79,17 @@ struct State {
     save: Option<Save>,
     history: History,
     explosions: Vec<Explosion>,
+    debris: Debris,
+    /// Where the last explosion was, and the seconds of light left from it.
+    flash: (Vec3, f32),
     /// Seconds spent in the current stretch of time travel.
     travel_time: f32,
     /// Edits due to be undone or redone, counting fractions.
     pending_edits: f32,
+    /// Going back, debris has to set off before the edit it belongs to is undone. This is
+    /// the number of edits it hasn't been sent for yet, and the `travel_time` at which the
+    /// next of those will be undone.
+    debris_queue: Option<(usize, f32)>,
     greyness: f32,
     /// The hotbar slot whose block the right mouse button places.
     selected: usize,
@@ -115,8 +131,11 @@ impl ApplicationHandler for App {
             save,
             history,
             explosions: Vec::new(),
+            debris: Debris::default(),
+            flash: (Vec3::ZERO, 0.0),
             travel_time: 0.0,
             pending_edits: 1.0,
+            debris_queue: None,
             greyness: 0.0,
             selected: 0,
             keys_down: HashSet::new(),
@@ -177,11 +196,21 @@ impl ApplicationHandler for App {
                 if state.player.feet.y < VOID_Y {
                     state.player = Player::new(spawn_point(&mut state.world));
                 }
-                travel_in_time(state, dt);
+                let backwards = travel_in_time(state, dt);
                 update_explosions(state, dt);
+                state.debris.update(if backwards { -dt } else { dt });
+                let (vertices, indices) = state.debris.mesh();
+                state.renderer.set_debris_mesh(&vertices, &indices);
+                state.flash.1 = (state.flash.1 - dt).max(0.0);
                 load_chunks(state);
                 state.camera.position = state.player.eye();
-                state.renderer.render(&state.camera, state.loader.loaded_radius(), state.selected, state.greyness);
+                state.renderer.render(&View {
+                    camera: &state.camera,
+                    fog_end: state.loader.loaded_radius(),
+                    selected: state.selected,
+                    greyness: state.greyness,
+                    flash: (state.flash.0, state.flash.1 / FLASH_TIME),
+                });
             }
             _ => {}
         }
@@ -265,18 +294,28 @@ fn set_blocks(state: &mut State, positions: &[IVec3], block: Block) {
 /// Starts an explosion where the player is looking.
 fn explode(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE) {
-        state.explosions.push(Explosion::new(&state.world, hit.block));
+        let explosion = Explosion::new(&state.world, hit.block);
+        state.debris.fireball(explosion.centre);
+        state.player.knock_back(explosion.centre, SHOCKWAVE_RANGE, SHOCKWAVE_SPEED);
+        state.flash = (explosion.centre, FLASH_TIME);
+        state.explosions.push(explosion);
     }
 }
 
 fn update_explosions(state: &mut State, dt: f32) {
     let mut destroyed = Vec::new();
     for explosion in &mut state.explosions {
-        destroyed.extend(explosion.advance(dt));
+        for pos in explosion.advance(dt) {
+            // Another explosion or the player may have got to it first.
+            let block = state.world.get(pos.x, pos.y, pos.z);
+            if block != Block::Air && !destroyed.contains(&pos) {
+                let outwards = (pos.as_vec3() + 0.5 - explosion.centre).normalize_or(Vec3::Y);
+                state.debris.shatter(pos, block, outwards * 9.0 + Vec3::Y * 6.0, 1, 0.0);
+                destroyed.push(pos);
+            }
+        }
     }
     state.explosions.retain(|explosion| !explosion.is_over());
-    // Another explosion or the player may have got to some of them first.
-    destroyed.retain(|pos| state.world.get(pos.x, pos.y, pos.z) != Block::Air);
     set_blocks(state, &destroyed, Block::Air);
 }
 
@@ -297,8 +336,32 @@ fn record(state: &mut State, event: Event) {
     }
 }
 
+/// Edits per second after holding a time travel key for this long. Slow enough at first to
+/// undo a single block, but quick to get through a crater.
+fn travel_speed(seconds: f32) -> f32 {
+    (8.0 + 20.0 * seconds + 100.0 * seconds * seconds).min(MAX_TRAVEL_SPEED)
+}
+
+/// Launches debris towards the blocks that are about to reappear, timed to arrive with them.
+fn send_debris_home(state: &mut State) {
+    let (mut left, mut undone_at) = state.debris_queue.unwrap_or((state.history.past().len(), 0.0));
+    while left > 0 && undone_at < state.travel_time + debris::LIFE {
+        left -= 1;
+        let (pos, block, previous) = state.history.edit_at(left);
+        if block == Block::Air {
+            let returning = previous.unwrap_or_else(|| state.world.original(pos));
+            let velocity = state.debris.burst_velocity();
+            let time_left = (undone_at - state.travel_time).max(0.0);
+            state.debris.shatter(pos, returning, velocity, 1, time_left);
+        }
+        undone_at += 1.0 / travel_speed(undone_at);
+    }
+    state.debris_queue = Some((left, undone_at));
+}
+
 /// While R or T is held, plays the player's edits backwards or forwards, faster and faster.
-fn travel_in_time(state: &mut State, dt: f32) {
+/// Returns whether time is running backwards.
+fn travel_in_time(state: &mut State, dt: f32) -> bool {
     let back = state.keys_down.contains(&KeyCode::KeyR);
     let forward = state.keys_down.contains(&KeyCode::KeyT);
     let travelling = match (back, forward) {
@@ -312,15 +375,17 @@ fn travel_in_time(state: &mut State, dt: f32) {
     if !travelling {
         state.travel_time = 0.0;
         state.world.forget_originals();
+        state.debris_queue = None;
         state.pending_edits = 1.0; // so that a short tap moves by one edit
-        return;
+        return false;
     }
 
     state.explosions.clear(); // whatever they were still going to do now never happens
+    if back {
+        send_debris_home(state);
+    }
     state.travel_time += dt;
-    // Slow enough at first to undo a single block, but quick to get through a crater.
-    let speed = 8.0 + 20.0 * state.travel_time + 100.0 * state.travel_time.powi(2);
-    state.pending_edits += speed.min(MAX_TRAVEL_SPEED) * dt;
+    state.pending_edits += travel_speed(state.travel_time) * dt;
     let mut changed = HashSet::new();
     while state.pending_edits >= 1.0 {
         state.pending_edits -= 1.0;
@@ -332,15 +397,23 @@ fn travel_in_time(state: &mut State, dt: f32) {
             state.history.redo().map(|(pos, block)| (pos, block, Event::Redo))
         };
         let Some((pos, block, event)) = step else { break };
+        if event == Event::Redo && block == Block::Air {
+            let broken = state.world.get(pos.x, pos.y, pos.z);
+            let velocity = state.debris.burst_velocity();
+            state.debris.shatter(pos, broken, velocity, 1, 0.0);
+        }
         changed.extend(state.world.set(pos, block));
         record(state, event);
     }
     redraw_chunks(state, changed);
     state.player.escape_blocks(&state.world);
+    back
 }
 
 fn break_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
+        let block = state.world.get(hit.block.x, hit.block.y, hit.block.z);
+        state.debris.shatter(hit.block, block, Vec3::Y * 2.0, 6, 0.0);
         set_blocks(state, &[hit.block], Block::Air);
     }
 }

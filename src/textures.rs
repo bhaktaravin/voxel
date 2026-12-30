@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 7] = [
+pub const ALL: [Texture; 8] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -12,6 +12,7 @@ pub const ALL: [Texture; 7] = [
     Texture::WoodSide,
     Texture::WoodEnd,
     Texture::Leaves,
+    Texture::Fire,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +24,7 @@ pub enum Texture {
     WoodSide,
     WoodEnd,
     Leaves,
+    Fire,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -31,6 +33,8 @@ const GRASS: [u8; 3] = [89, 170, 63];
 const BARK: [u8; 3] = [104, 78, 48];
 const WOOD: [u8; 3] = [186, 148, 92];
 const LEAVES: [u8; 3] = [58, 122, 40];
+const FLAME: [u8; 3] = [255, 140, 30];
+const HOT_FLAME: [u8; 3] = [255, 235, 140];
 const LEAVES_SHADOW: [u8; 3] = [36, 82, 26];
 
 impl Texture {
@@ -58,6 +62,8 @@ impl Texture {
             }
             Texture::Leaves if noise(7, x, y) < 0.3 => (LEAVES_SHADOW, noise(8, x, y)),
             Texture::Leaves => (LEAVES, noise(8, x, y)),
+            Texture::Fire if noise(9, x / 2, y / 2) < 0.5 => (HOT_FLAME, 1.0),
+            Texture::Fire => (FLAME, noise(10, x, y)),
         };
         color.map(|channel| (channel as f32 * (0.75 + 0.25 * brightness)) as u8)
     }
