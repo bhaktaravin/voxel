@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 
 use crate::chunk::Block;
 
@@ -11,6 +11,9 @@ use crate::chunk::Block;
 pub enum Event {
     /// The player turned the block at this position into another.
     Edit(IVec3, Block),
+    /// A time bubble took the block at this position back to what it was before the last edit
+    /// there that hasn't been taken back yet.
+    Revert(IVec3, Block),
     /// The next edit is the first of an explosion, at its centre.
     Blast,
     /// Time went back by one edit.
@@ -26,6 +29,19 @@ struct Edit {
     previous: Option<usize>,
     /// Whether an explosion began with this edit.
     is_blast: bool,
+    /// The edit this position now looks as it did after: usually this one, but an earlier one
+    /// for a revert. `None` means the original block.
+    state: Option<usize>,
+}
+
+/// One block for a time bubble to take back.
+pub struct Reversal {
+    pub pos: IVec3,
+    /// The edit being taken back, and the block it put there.
+    pub index: usize,
+    pub block: Block,
+    /// What was there before, where `None` means the original block.
+    pub earlier: Option<Block>,
 }
 
 #[derive(Default)]
@@ -46,6 +62,7 @@ impl History {
         for event in events {
             match event {
                 Event::Edit(pos, block) => history.edit(*pos, *block),
+                Event::Revert(pos, block) => history.revert(*pos, *block),
                 Event::Blast => history.blast(),
                 Event::Undo => _ = history.undo(),
                 Event::Redo => _ = history.redo(),
@@ -85,10 +102,49 @@ impl History {
 
     /// Adds an edit. Changing the past replaces the old future.
     pub fn edit(&mut self, pos: IVec3, block: Block) {
+        self.push(pos, block, Some(self.now));
+    }
+
+    /// Adds an edit that takes back the last one in this position that still stands. `block` is
+    /// what was there before it.
+    pub fn revert(&mut self, pos: IVec3, block: Block) {
+        if let Some(standing) = self.standing_edit(pos) {
+            self.push(pos, block, self.state_before(standing));
+        }
+    }
+
+    /// The last edit in a position that hasn't been taken back by a revert.
+    pub fn standing_edit(&self, pos: IVec3) -> Option<usize> {
+        self.edits[*self.latest.get(&pos)?].state
+    }
+
+    fn state_before(&self, index: usize) -> Option<usize> {
+        self.edits[index].previous.and_then(|previous| self.edits[previous].state)
+    }
+
+    /// Everything that can be taken back within a sphere, latest first.
+    pub fn reversals(&self, centre: Vec3, radius: f32) -> Vec<Reversal> {
+        let mut reversals = Vec::new();
+        for pos in self.latest.keys() {
+            if (pos.as_vec3() + 0.5).distance(centre) > radius {
+                continue;
+            }
+            let mut standing = self.standing_edit(*pos);
+            while let Some(index) = standing {
+                standing = self.state_before(index);
+                let earlier = standing.map(|index| self.edits[index].block);
+                reversals.push(Reversal { pos: *pos, index, block: self.edits[index].block, earlier });
+            }
+        }
+        reversals.sort_by_key(|reversal| std::cmp::Reverse(reversal.index));
+        reversals
+    }
+
+    fn push(&mut self, pos: IVec3, block: Block, state: Option<usize>) {
         self.edits.truncate(self.now);
         let previous = self.latest.insert(pos, self.now);
         let is_blast = std::mem::take(&mut self.blast_is_next);
-        self.edits.push(Edit { pos, block, previous, is_blast });
+        self.edits.push(Edit { pos, block, previous, is_blast, state });
         self.now += 1;
     }
 
@@ -151,6 +207,48 @@ mod tests {
         let history = History::from_events(&events);
         assert!(history.past().eq([(A, Block::Stone), (B, Block::Wood)]));
         assert!(!history.has_future());
+    }
+
+    /// Takes back up to `count` edits around A, and returns the blocks that reappeared.
+    fn use_bubble(history: &mut History, count: usize) -> Vec<Option<Block>> {
+        let reversals = history.reversals(A.as_vec3(), 2.0);
+        let mut earlier = Vec::new();
+        for reversal in reversals.into_iter().take(count) {
+            assert_eq!(history.standing_edit(reversal.pos), Some(reversal.index));
+            history.revert(reversal.pos, reversal.earlier.unwrap_or(Block::Grass));
+            earlier.push(reversal.earlier);
+        }
+        earlier
+    }
+
+    #[test]
+    fn bubbles_only_reach_nearby_edits_and_continue_where_they_stopped() {
+        let mut history = History::default();
+        for block in [Block::Stone, Block::Dirt, Block::Wood] {
+            history.edit(A, block);
+            history.edit(B, block); // too far away
+        }
+        assert_eq!(use_bubble(&mut history, 2), [Some(Block::Dirt), Some(Block::Stone)]);
+        // A second bubble goes further back instead of undoing the first.
+        assert_eq!(use_bubble(&mut history, 9), [None]);
+        assert_eq!(use_bubble(&mut history, 9), []);
+        assert_eq!(history.standing_edit(B), Some(5));
+        // New edits can be taken back again, down to the same original.
+        history.edit(A, Block::Leaves);
+        assert_eq!(use_bubble(&mut history, 9), [None]);
+    }
+
+    #[test]
+    fn rewinding_time_also_rewinds_bubbles() {
+        use Event::*;
+        let events = [Edit(A, Block::Stone), Edit(A, Block::Air), Revert(A, Block::Stone)];
+        let mut history = History::from_events(&events);
+        assert_eq!(history.standing_edit(A), Some(0));
+        assert_eq!(history.undo(), Some((A, Some(Block::Air))));
+        assert_eq!(history.standing_edit(A), Some(1));
+        assert_eq!(history.redo(), Some((A, Block::Stone)));
+        assert_eq!(history.standing_edit(A), Some(0));
+        assert_eq!(use_bubble(&mut history, 9), [None]);
     }
 
     #[test]

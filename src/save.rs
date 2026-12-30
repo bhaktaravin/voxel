@@ -1,8 +1,9 @@
 //! Remembers the player's edits between runs. The terrain itself isn't stored, since the seed
 //! recreates it.
 //!
-//! The file has one line per event, oldest first: `x y z block` for an edit, `blast`
-//! before the first edit of an explosion, or `undo` or `redo` for a step through time. Lines are only ever added to the end, so a crash can't
+//! The file has one line per event, oldest first: `x y z block` for an edit, the same
+//! with `revert` in front for one taken back by a time bubble, `blast` before the first edit
+//! of an explosion, or `undo` or `redo` for a step through time. Lines are only ever added to the end, so a crash can't
 //! damage earlier ones.
 
 use std::{
@@ -47,6 +48,9 @@ impl Save {
     pub fn record(&mut self, event: Event) -> io::Result<()> {
         let line = match event {
             Event::Edit(pos, block) => format!("{} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block)),
+            Event::Revert(pos, block) => {
+                format!("revert {} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block))
+            }
             Event::Blast => "blast\n".to_string(),
             Event::Undo => "undo\n".to_string(),
             Event::Redo => "redo\n".to_string(),
@@ -72,11 +76,14 @@ fn parse_event(line: &str) -> Option<Event> {
         "redo" => return Some(Event::Redo),
         _ => {}
     }
-    let mut words = line.split_whitespace();
+    let line = line.trim();
+    let reverted = line.strip_prefix("revert ");
+    let mut words = reverted.unwrap_or(line).split_whitespace();
     let mut number = || words.next()?.parse().ok();
     let pos = IVec3::new(number()?, number()?, number()?);
     let block = block_from_name(words.next()?)?;
-    words.next().is_none().then_some(Event::Edit(pos, block))
+    let event = if reverted.is_some() { Event::Revert(pos, block) } else { Event::Edit(pos, block) };
+    words.next().is_none().then_some(event)
 }
 
 // These names are in people's save files, so don't change them. A new block needs a line in
@@ -144,6 +151,7 @@ mod tests {
             Event::Edit(IVec3::new(0, 0, 0), Block::Grass),
             Event::Blast,
             Event::Edit(IVec3::new(1, 2, 3), Block::Air),
+            Event::Revert(IVec3::new(1, 2, 3), Block::Stone),
         ];
         // Two sessions, to check that the second one adds to the first.
         for (i, session) in events.chunks(3).enumerate() {

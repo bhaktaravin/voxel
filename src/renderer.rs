@@ -40,6 +40,8 @@ struct CameraUniform {
     padding: f32,
     glow: [f32; 3],
     glow_strength: f32,
+    bubble_pos: [f32; 3],
+    bubble_radius: f32,
 }
 
 /// What to draw in a frame, apart from the meshes.
@@ -54,6 +56,8 @@ pub struct View<'a> {
     pub greyness: f32,
     /// Position and brightness of an explosion's light.
     pub flash: (Vec3, f32),
+    /// Centre and radius of the time bubble. The radius is 0 if there is none.
+    pub bubble: (Vec3, f32),
 }
 
 /// One mesh on the GPU.
@@ -454,7 +458,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, sky, fog_end, selected, greyness, flash } = *view;
+        let View { camera, sky, fog_end, selected, greyness, flash, bubble } = *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
             screen_to_direction: camera.screen_to_direction().to_cols_array_2d(),
@@ -472,6 +476,8 @@ impl Renderer {
             padding: 0.0,
             glow: GLOW.to_array(),
             glow_strength: sky.glow_strength,
+            bubble_pos: bubble.0.to_array(),
+            bubble_radius: bubble.1,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let hotbar = hotbar::vertices(selected, (self.config.width, self.config.height));
@@ -570,4 +576,25 @@ fn create_depth_view(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration)
             texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga;
+
+    #[test]
+    fn shaders_are_valid() {
+        for (name, source) in [
+            ("shader", concat!(include_str!("common.wgsl"), include_str!("shader.wgsl"))),
+            ("sky", concat!(include_str!("common.wgsl"), include_str!("sky.wgsl"))),
+            ("crosshair", include_str!("crosshair.wgsl")),
+            ("hotbar", include_str!("hotbar.wgsl")),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+            naga::valid::Validator::new(Default::default(), Default::default())
+                .validate(&module)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+        }
+    }
 }

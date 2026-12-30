@@ -33,6 +33,8 @@ struct Voice {
     gains: [f32; 2],
     /// Samples played so far.
     played: u32,
+    /// Whether it plays backwards while time runs forwards, because it is in a time bubble.
+    reversed: bool,
 }
 
 /// Shared with the audio thread.
@@ -55,7 +57,7 @@ impl Mixer {
             }
             voice.played += 1;
             // Below zero wraps around to a huge number, which is past the end as well.
-            voice.position = voice.position.wrapping_add_signed(if backwards { -1 } else { 1 });
+            voice.position = voice.position.wrapping_add_signed(if backwards != voice.reversed { -1 } else { 1 });
             true
         });
         // Squashes loud moments instead of cutting them off.
@@ -95,6 +97,22 @@ impl Sound {
     /// Plays a sound coming from `source`. `age` is how long ago it began, in seconds: to have
     /// a backwards sound end at a certain moment, pass the time left until then.
     pub fn play(&self, effect: Effect, source: Vec3, listener: &Camera, age: f32) {
+        self.start(effect, source, listener, age, false);
+    }
+
+    /// Plays a sound backwards in a time bubble, to end in `time_left` seconds.
+    pub fn play_in_bubble(&self, effect: Effect, source: Vec3, listener: &Camera, time_left: f32) {
+        self.start(effect, source, listener, time_left, true);
+    }
+
+    /// Lets the sounds of a time bubble run forwards again.
+    pub fn end_bubble(&self) {
+        for voice in &mut self.mixer.lock().unwrap().voices {
+            voice.reversed = false;
+        }
+    }
+
+    fn start(&self, effect: Effect, source: Vec3, listener: &Camera, age: f32, reversed: bool) {
         if self._output.is_none() {
             return;
         }
@@ -107,7 +125,7 @@ impl Sound {
         let gains = gains(source, listener);
         let mut mixer = self.mixer.lock().unwrap();
         if mixer.voices.len() < MAX_VOICES {
-            mixer.voices.push(Voice { samples: samples.clone(), position, gains, played: 0 });
+            mixer.voices.push(Voice { samples: samples.clone(), position, gains, played: 0, reversed });
         }
     }
 
@@ -240,7 +258,7 @@ mod tests {
     #[test]
     fn reversing_plays_the_same_samples_back_to_the_beginning() {
         let samples: Arc<[f32]> = (0..5000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
-        let voice = Voice { samples, position: 0, gains: [1.0, 0.5], played: 1_000_000 };
+        let voice = Voice { samples, position: 0, gains: [1.0, 0.5], played: 1_000_000, reversed: false };
         let mut mixer = Mixer { voices: vec![voice], backwards: false };
         let forwards: Vec<_> = (0..3000).map(|_| mixer.next()).collect();
         mixer.backwards = true;

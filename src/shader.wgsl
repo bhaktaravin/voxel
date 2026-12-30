@@ -33,11 +33,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(block_tex, block_sampler, in.uv, in.texture);
     // Horizontal distance only: chunks load in a circle around you, and the ground should stay
     // clear when you look down from high up.
-    let distance = length(in.world_pos.xz - camera.eye.xz);
-    let fog = smoothstep(camera.fog_start, camera.fog_end, distance);
+    let away = length(in.world_pos.xz - camera.eye.xz);
+    let fog = smoothstep(camera.fog_start, camera.fog_end, away);
     let nearness = saturate(1.0 - length(in.world_pos - camera.flash_pos) / 30.0);
     let light = vec3<f32>(3.0, 2.2, 1.2) * camera.flash * nearness * nearness;
-    let color = texel.rgb * (in.shade * camera.light + light);
+    var color = texel.rgb * (in.shade * camera.light + light);
+    if camera.bubble_radius > 0.0 {
+        // Grey inside the time bubble, with a bright line where its edge meets the world.
+        let outside = distance(in.world_pos, camera.bubble_pos) - camera.bubble_radius;
+        let grey = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        color = mix(color, grey * vec3<f32>(0.85, 0.97, 1.2), 1.0 - smoothstep(-0.4, 0.1, outside));
+        color += vec3<f32>(0.15, 0.75, 1.0) * (1.0 - smoothstep(0.0, 0.25, abs(outside)));
+    }
     let sky = sky_color(normalize(in.world_pos - camera.eye));
     return vec4<f32>(drain_color(mix(color, sky, fog)), 1.0);
 }

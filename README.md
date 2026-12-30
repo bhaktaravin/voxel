@@ -10,6 +10,8 @@ explosions, and a key that rewinds time.
 - **Time travel.** Hold R and everything you have built or destroyed plays backwards,
   all the way to your first block. Debris flies back into place, explosions are heard in
   reverse and the sun moves backwards. Hold T to go forward again.
+- **Time bubbles.** Hold B to rewind only the area you are looking at, while the rest of the
+  world stays in the present.
 - **Explosions** with flying debris, light and a shockwave that throws you back.
 - **An endless world** of plains, forests and mountains, generated from a seed as you
   explore.
@@ -53,10 +55,11 @@ Click the window to capture the mouse, and press Esc to release it.
 | E | Set off an explosion where you are looking |
 | R (hold) | Rewind time |
 | T (hold) | Go forward in time again |
+| B (hold) | Open a time bubble: rewind only the area you are looking at |
 | N (hold) | Make the day pass faster |
 
 If you change something after rewinding, that starts a new timeline and the old future is
-gone.
+gone. Using a time bubble counts as a change too, so R can rewind it.
 
 ## Your world
 

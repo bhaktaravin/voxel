@@ -25,7 +25,7 @@ use glam::{IVec3, Vec3};
 use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
 use explosion::Explosion;
-use history::{Event, History};
+use history::{Event, History, Reversal};
 use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::{Renderer, View};
@@ -74,11 +74,34 @@ const START_TIME: f32 = 0.08;
 /// How much faster the sun moves during time travel or while N is held.
 const FAST_SUN: f32 = 40.0;
 
+/// Blocks from the centre of a time bubble to its edge. Enough to hold a whole crater.
+const BUBBLE_RADIUS: f32 = 12.0;
+
+/// Seconds for a time bubble to grow or shrink.
+const BUBBLE_GROWTH: f32 = 0.3;
+
 /// Seconds for the world to lose its colour when time travel starts.
 const GREY_FADE: f32 = 0.25;
 
 /// Falling below this height (by digging through the bottom of the world) puts you back at the start.
 const VOID_Y: f32 = -30.0;
+
+/// A sphere in which time runs backwards while the player holds B.
+struct Bubble {
+    /// What to take back, in order, and the blocks that will reappear.
+    plan: Vec<(Reversal, Block)>,
+    /// How many of those are done.
+    done: usize,
+    /// How many of them debris and sounds are already on their way for, and the `age` at which
+    /// the next one after that will be taken back.
+    announced: usize,
+    next_at: f32,
+    /// Seconds since it was opened.
+    age: f32,
+    /// Edits due to be taken back, counting fractions.
+    pending_edits: f32,
+    next_sound: f32,
+}
 
 /// Everything that exists once the window is open.
 struct State {
@@ -107,6 +130,9 @@ struct State {
     /// next of those will be undone.
     debris_queue: Option<(usize, f32)>,
     greyness: f32,
+    bubble: Option<Bubble>,
+    /// Where the last bubble was and how far it is open, from 0 to 1.
+    bubble_shape: (Vec3, f32),
     /// Seconds since a sunrise.
     time_of_day: f32,
     /// The hotbar slot whose block the right mouse button places.
@@ -157,6 +183,8 @@ impl ApplicationHandler for App {
             next_travel_sound: 0.0,
             debris_queue: None,
             greyness: 0.0,
+            bubble: None,
+            bubble_shape: (Vec3::ZERO, 0.0),
             time_of_day: START_TIME * DAY_LENGTH,
             selected: 0,
             keys_down: HashSet::new(),
@@ -218,6 +246,7 @@ impl ApplicationHandler for App {
                     state.player = Player::new(spawn_point(&mut state.world));
                 }
                 let backwards = travel_in_time(state, dt);
+                update_bubble(state, dt);
                 update_explosions(state, dt);
                 state.debris.update(if backwards { -dt } else { dt });
                 state.sound.set_backwards(backwards);
@@ -241,6 +270,11 @@ impl ApplicationHandler for App {
                     selected: state.selected,
                     greyness: state.greyness,
                     flash: (state.flash.0, state.flash.1 / FLASH_TIME),
+                    // Grows quickly at first, then settles.
+                    bubble: (
+                        state.bubble_shape.0,
+                        BUBBLE_RADIUS * (1.0 - (1.0 - state.bubble_shape.1).powi(3)),
+                    ),
                 });
             }
             _ => {}
@@ -375,6 +409,87 @@ fn record(state: &mut State, event: Event) {
             log::error!("Couldn't save: {error}");
         }
     }
+}
+
+/// Opens a time bubble where the player is looking.
+fn open_bubble(state: &mut State) -> Option<Bubble> {
+    let hit = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE)?;
+    let centre = hit.block.as_vec3() + 0.5;
+    state.bubble_shape = (centre, 0.0);
+    // Whatever explosions in there were still going to do now never happens.
+    state.explosions.retain(|explosion| explosion.centre.distance(centre) > BUBBLE_RADIUS);
+    let plan = state.history.reversals(centre, BUBBLE_RADIUS);
+    let plan = plan
+        .into_iter()
+        .map(|reversal| {
+            let returning = reversal.earlier.unwrap_or_else(|| state.world.original(reversal.pos));
+            (reversal, returning)
+        })
+        .collect();
+    state.world.forget_originals();
+    Some(Bubble { plan, done: 0, announced: 0, next_at: 0.0, age: 0.0, pending_edits: 1.0, next_sound: 0.0 })
+}
+
+/// While B is held, runs time backwards in a sphere, while everything outside stays in the
+/// present. What it takes back is added to the timeline as new edits.
+fn update_bubble(state: &mut State, dt: f32) {
+    let holds = |key| state.keys_down.contains(&key);
+    let is_open = holds(KeyCode::KeyB) && !holds(KeyCode::KeyR) && !holds(KeyCode::KeyT);
+    let bubble = match state.bubble.take() {
+        Some(bubble) if is_open => Some(bubble),
+        Some(_) => {
+            state.debris.end_bubble();
+            state.sound.end_bubble();
+            None
+        }
+        None if is_open => open_bubble(state),
+        None => None,
+    };
+    let growth = if bubble.is_some() { dt } else { -dt } / BUBBLE_GROWTH;
+    state.bubble_shape.1 = (state.bubble_shape.1 + growth).clamp(0.0, 1.0);
+    let Some(mut bubble) = bubble else { return };
+
+    // Debris and booms set off early, to arrive at the moment their block reappears.
+    while bubble.announced < bubble.plan.len() && bubble.next_at < bubble.age + debris::LIFE {
+        let (reversal, returning) = &bubble.plan[bubble.announced];
+        let time_left = (bubble.next_at - bubble.age).max(0.0);
+        if reversal.block == Block::Air {
+            state.debris.gather(reversal.pos, *returning, time_left);
+        }
+        if state.history.is_blast(reversal.index) {
+            let source = reversal.pos.as_vec3() + 0.5;
+            state.sound.play_in_bubble(Effect::Boom, source, &state.camera, time_left);
+        }
+        bubble.announced += 1;
+        bubble.next_at += 1.0 / travel_speed(bubble.next_at);
+    }
+
+    bubble.age += dt;
+    bubble.pending_edits += travel_speed(bubble.age) * dt;
+    let mut changed = HashSet::new();
+    while bubble.pending_edits >= 1.0 && bubble.done < bubble.plan.len() {
+        bubble.pending_edits -= 1.0;
+        let (reversal, returning) = &bubble.plan[bubble.done];
+        bubble.done += 1;
+        // The player may have changed something in the meantime.
+        if state.history.standing_edit(reversal.pos) != Some(reversal.index) {
+            continue;
+        }
+        if bubble.age >= bubble.next_sound {
+            bubble.next_sound = bubble.age + TRAVEL_SOUND_INTERVAL;
+            let effect = if reversal.block == Block::Air { Effect::Break } else { Effect::Place };
+            let source = reversal.pos.as_vec3() + 0.5;
+            state.sound.play_in_bubble(effect, source, &state.camera, f32::INFINITY);
+        }
+        changed.extend(state.world.set(reversal.pos, *returning));
+        state.history.revert(reversal.pos, *returning);
+        record(state, Event::Revert(reversal.pos, *returning));
+    }
+    if !changed.is_empty() {
+        redraw_chunks(state, changed);
+        state.player.escape_blocks(&state.world);
+    }
+    state.bubble = Some(bubble);
 }
 
 /// Edits per second after holding a time travel key for this long. Slow enough at first to

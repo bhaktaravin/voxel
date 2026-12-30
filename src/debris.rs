@@ -26,6 +26,8 @@ struct Particle {
     look: Look,
     size: f32,
     age: f32,
+    /// Whether it ages backwards while time runs forwards, because it is in a time bubble.
+    reversed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,7 +68,24 @@ impl Debris {
             let origin = block_pos.as_vec3() + 0.5 + self.random_direction() * 0.3;
             let velocity = velocity + self.random_direction() * (1.5 + velocity.length() * 0.4);
             let size = 0.12 + 0.25 * self.random() * if pieces == 1 { 1.5 } else { 0.5 };
-            self.add(Particle { origin, velocity, look: Look::Block(block), size, age });
+            self.add(Particle { origin, velocity, look: Look::Block(block), size, age, reversed: false });
+        }
+    }
+
+    /// Sends a piece of debris back to a block in a time bubble, to arrive in `time_left`.
+    pub fn gather(&mut self, block_pos: IVec3, block: Block, time_left: f32) {
+        let count = self.particles.len();
+        let velocity = self.burst_velocity();
+        self.shatter(block_pos, block, velocity, 1, time_left);
+        for particle in &mut self.particles[count..] {
+            particle.reversed = true;
+        }
+    }
+
+    /// Lets go of debris on its way back, so it flies off again.
+    pub fn end_bubble(&mut self) {
+        for particle in &mut self.particles {
+            particle.reversed = false;
         }
     }
 
@@ -80,14 +99,14 @@ impl Debris {
         for _ in 0..60 {
             let velocity = self.random_direction() * (4.0 + 18.0 * self.random());
             let size = 0.6 + self.random();
-            self.add(Particle { origin: centre, velocity, look: Look::Fire, size, age: 0.0 });
+            self.add(Particle { origin: centre, velocity, look: Look::Fire, size, age: 0.0, reversed: false });
         }
     }
 
     /// `dt` is negative when time runs backwards.
     pub fn update(&mut self, dt: f32) {
         self.particles.retain_mut(|particle| {
-            particle.age += dt;
+            particle.age += if particle.reversed { -dt } else { dt };
             (0.0..=particle.life()).contains(&particle.age)
         });
     }

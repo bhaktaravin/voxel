@@ -17,6 +17,8 @@ struct Camera {
     horizon: vec3<f32>,
     glow: vec3<f32>, // colour around the sun at sunrise and sunset
     glow_strength: f32,
+    bubble_pos: vec3<f32>,
+    bubble_radius: f32, // 0 if there is no time bubble
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
