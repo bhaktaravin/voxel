@@ -278,6 +278,11 @@ impl Renderer {
         self.chunks.insert(pos, buffers);
     }
 
+    /// Frees the meshes of all other chunks.
+    pub fn keep_chunks(&mut self, keep: impl Fn(ChunkPos) -> bool) {
+        self.chunks.retain(|pos, _| keep(*pos));
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return; // minimized

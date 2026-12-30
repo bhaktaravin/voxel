@@ -1,6 +1,7 @@
 mod camera;
 mod mesh;
 mod player;
+mod loader;
 mod renderer;
 mod save;
 mod terrain;
@@ -8,15 +9,16 @@ mod chunk;
 mod world;
 
 
-use std::{collections::HashSet, sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
 
 use camera::Camera;
 use chunk::Block;
 use glam::{IVec3, Vec3};
+use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::Renderer;
 use save::Save;
-use world::{ChunkPos, World};
+use world::{ChunkPos, World, chunk_at};
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
@@ -25,8 +27,11 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-/// The world is `2 * WORLD_RADIUS` chunks wide in both directions.
-const WORLD_RADIUS: i32 = 8;
+/// How many chunks you can see in every direction.
+const VIEW_DISTANCE: i32 = 10;
+
+/// Time to spend on loading chunks each frame. Once it is used up, the rest waits.
+const LOADING_BUDGET: Duration = Duration::from_millis(4);
 
 /// Change this for a different landscape.
 const SEED: u32 = 1;
@@ -34,7 +39,7 @@ const SEED: u32 = 1;
 /// How far away blocks can be broken and placed.
 const REACH: f32 = 8.0;
 
-/// Falling below this height (off the edge of the world) puts you back at the start.
+/// Falling below this height (by digging through the bottom of the world) puts you back at the start.
 const VOID_Y: f32 = -30.0;
 
 /// Everything that exists once the window is open.
@@ -44,6 +49,7 @@ struct State {
     camera: Camera,
     player: Player,
     world: World,
+    loader: ChunkLoader,
     /// `None` if the save file couldn't be opened.
     save: Option<Save>,
     /// What the right mouse button places.
@@ -69,18 +75,12 @@ impl ApplicationHandler for App {
                 .create_window(Window::default_attributes().with_title("voxel - Stone"))
                 .expect("create window"),
         );
-        let mut renderer =
+        let renderer =
             pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
 
-        let start = Instant::now();
-        let mut world = World::generate(SEED, WORLD_RADIUS);
-        let save = load_edits(&mut world);
-        for (pos, _) in world.chunks() {
-            upload_chunk(&mut renderer, &world, pos);
-        }
-        log::info!("Built {} chunks in {:.2?}", world.chunks().count(), start.elapsed());
-
-        let player = Player::new(spawn_point(&world));
+        let (save, edits) = open_save();
+        let mut world = World::new(SEED, edits);
+        let player = Player::new(spawn_point(&mut world));
         let camera = Camera::new(player.eye(), renderer.aspect());
         self.state = Some(State {
             window,
@@ -88,6 +88,7 @@ impl ApplicationHandler for App {
             camera,
             player,
             world,
+            loader: ChunkLoader::new(VIEW_DISTANCE),
             save,
             selected: Block::Stone,
             keys_down: HashSet::new(),
@@ -144,8 +145,9 @@ impl ApplicationHandler for App {
 
                 state.player.update(&state.world, &state.keys_down, state.camera.yaw, dt);
                 if state.player.feet.y < VOID_Y {
-                    state.player = Player::new(spawn_point(&state.world));
+                    state.player = Player::new(spawn_point(&mut state.world));
                 }
+                load_chunks(state);
                 state.camera.position = state.player.eye();
                 state.renderer.render(state.camera.view_proj());
             }
@@ -171,26 +173,40 @@ impl ApplicationHandler for App {
     }
 }
 
-/// Applies the edits from earlier runs to a freshly generated world.
-fn load_edits(world: &mut World) -> Option<Save> {
+/// Opens the save file and returns the edits from earlier runs.
+fn open_save() -> (Option<Save>, Vec<(IVec3, Block)>) {
     let path = save::path_for_seed(SEED);
     match Save::open(&path) {
         Ok((save, edits)) => {
             log::info!("Loaded {} edits from {}", edits.len(), path.display());
-            for (pos, block) in edits {
-                world.set(pos, block);
-            }
-            Some(save)
+            (Some(save), edits)
         }
         Err(error) => {
             log::error!("Edits won't be saved, couldn't open {}: {error}", path.display());
-            None
+            (None, Vec::new())
+        }
+    }
+}
+
+/// Loads the world around the player, spending only a little time on it each frame.
+fn load_chunks(state: &mut State) {
+    let start = Instant::now();
+    let feet = state.player.feet.floor().as_ivec3();
+    if state.loader.move_to(&mut state.world, chunk_at(feet.x, feet.z)) {
+        state.renderer.keep_chunks(|pos| state.loader.is_drawn(pos));
+    }
+    while start.elapsed() < LOADING_BUDGET {
+        match state.loader.step(&mut state.world) {
+            Step::Loaded => {}
+            Step::Draw(pos) => upload_chunk(&mut state.renderer, &state.world, pos),
+            Step::Done => break,
         }
     }
 }
 
 /// On the ground in the middle of the world.
-fn spawn_point(world: &World) -> Vec3 {
+fn spawn_point(world: &mut World) -> Vec3 {
+    world.load((0, 0));
     Vec3::new(0.5, world.surface(0, 0) as f32, 0.5)
 }
 
@@ -205,10 +221,13 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
 fn set_block(state: &mut State, pos: IVec3, block: Block) {
     let changed = state.world.set(pos, block);
     if changed.is_empty() {
-        return; // outside the world
+        return; // too high or too low
     }
     for chunk in changed {
-        upload_chunk(&mut state.renderer, &state.world, chunk);
+        // Any that aren't drawn yet will include the edit once they are.
+        if state.loader.is_drawn(chunk) {
+            upload_chunk(&mut state.renderer, &state.world, chunk);
+        }
     }
     if let Some(save) = &mut state.save {
         if let Err(error) = save.record(pos, block) {

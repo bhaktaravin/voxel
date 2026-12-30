@@ -125,7 +125,7 @@ mod tests {
     use glam::Vec3;
 
     fn face_count(chunk: &Chunk) -> usize {
-        let (vertices, indices) = chunk_mesh(&World::generate(0, 0), (0, 0), chunk);
+        let (vertices, indices) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), chunk);
         assert_eq!(vertices.len() / 4, indices.len() / 6);
         indices.len() / 6
     }
@@ -144,9 +144,13 @@ mod tests {
 
     #[test]
     fn no_faces_between_neighbouring_chunks() {
-        let world = World::generate(0, 1);
-        for (pos, chunk) in world.chunks() {
-            let (vertices, _) = chunk_mesh(&world, pos, chunk);
+        let mut world = World::new(0, Vec::new());
+        let positions = [(-1, -1), (0, -1), (-1, 0), (0, 0)];
+        for pos in positions {
+            world.load(pos);
+        }
+        for pos in positions {
+            let (vertices, _) = chunk_mesh(&world, pos, world.chunk(pos).unwrap());
             // Blocks at the bottom are solid everywhere, so no side face there may lie on
             // the x = 0 or z = 0 planes where the four chunks meet.
             for quad in vertices.chunks(4).filter(|q| q.iter().all(|v| v.position[1] <= 1.0)) {

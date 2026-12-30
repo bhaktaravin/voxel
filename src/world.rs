@@ -18,29 +18,61 @@ pub struct Hit {
     pub normal: IVec3,
 }
 
-/// All loaded chunks. Block positions here are world positions and may be negative.
+/// The chunk containing a world position.
+pub fn chunk_at(x: i32, z: i32) -> ChunkPos {
+    // Euclidean division rounds down, so x = -1 lands in chunk -1.
+    (x.div_euclid(WIDTH as i32), z.div_euclid(DEPTH as i32))
+}
+
+/// An endless world, of which only some chunks are loaded at any time. Block positions here
+/// are world positions and may be negative.
 pub struct World {
+    terrain: Terrain,
     chunks: HashMap<ChunkPos, Chunk>,
+    /// Every block the player has changed, including in chunks that aren't loaded.
+    edits: HashMap<ChunkPos, HashMap<IVec3, Block>>,
 }
 
 impl World {
-    /// Generates a square of `2 * radius` by `2 * radius` chunks centred on the origin.
-    pub fn generate(seed: u32, radius: i32) -> Self {
-        let terrain = Terrain::new(seed);
-        let mut chunks = HashMap::new();
-        for cz in -radius..radius {
-            for cx in -radius..radius {
-                chunks.insert((cx, cz), Chunk::generate(&terrain, (cx, cz)));
+    /// Starts with no chunks loaded. `edits` are applied in order as their chunks are loaded.
+    pub fn new(seed: u32, edits: Vec<(IVec3, Block)>) -> Self {
+        let mut world = Self { terrain: Terrain::new(seed), chunks: HashMap::new(), edits: HashMap::new() };
+        for (pos, block) in edits {
+            if is_valid_height(pos.y) {
+                world.remember_edit(pos, block);
             }
         }
-        Self { chunks }
+        world
+    }
+
+    fn remember_edit(&mut self, pos: IVec3, block: Block) {
+        self.edits.entry(chunk_at(pos.x, pos.z)).or_default().insert(pos, block);
+    }
+
+    /// Generates a chunk, with the player's edits, unless it is already loaded. Returns
+    /// whether there was anything to do.
+    pub fn load(&mut self, pos: ChunkPos) -> bool {
+        if self.chunks.contains_key(&pos) {
+            return false;
+        }
+        let mut chunk = Chunk::generate(&self.terrain, pos);
+        for (block_pos, block) in self.edits.get(&pos).into_iter().flatten() {
+            let (x, z) = local(*block_pos);
+            chunk.set(x, block_pos.y as usize, z, *block);
+        }
+        self.chunks.insert(pos, chunk);
+        true
+    }
+
+    pub fn unload_except(&mut self, keep: impl Fn(&ChunkPos) -> bool) {
+        self.chunks.retain(|pos, _| keep(pos));
     }
 
     /// A 2x2 chunk world with nothing in it.
     #[cfg(test)]
     pub fn empty() -> Self {
         let positions = [(-1, -1), (0, -1), (-1, 0), (0, 0)];
-        Self { chunks: positions.map(|pos| (pos, Chunk::new())).into() }
+        Self { chunks: positions.map(|pos| (pos, Chunk::new())).into(), ..Self::new(0, Vec::new()) }
     }
 
     /// The y of the ground surface: just above the highest solid block, or 0 if there is none.
@@ -48,16 +80,11 @@ impl World {
         (0..HEIGHT as i32).rev().find(|y| self.get(x, *y, z) != Block::Air).map_or(0, |y| y + 1)
     }
 
-    pub fn chunks(&self) -> impl Iterator<Item = (ChunkPos, &Chunk)> {
-        self.chunks.iter().map(|(pos, chunk)| (*pos, chunk))
-    }
-
     /// The block at a world position. Anything outside the loaded chunks is air.
     pub fn get(&self, x: i32, y: i32, z: i32) -> Block {
         let (w, d) = (WIDTH as i32, DEPTH as i32);
-        // Euclidean division rounds down, so x = -1 lands in chunk -1 at local x = 15.
         self.chunks
-            .get(&(x.div_euclid(w), z.div_euclid(d)))
+            .get(&chunk_at(x, z))
             .and_then(|chunk| chunk.try_get(x.rem_euclid(w), y, z.rem_euclid(d)))
             .unwrap_or(Block::Air)
     }
@@ -67,22 +94,22 @@ impl World {
     }
 
     /// Changes a block and returns the chunks whose mesh is now out of date: the block's own,
-    /// plus any neighbour it touches. Outside the loaded world this does nothing.
+    /// plus any neighbour it touches. Outside the loaded chunks this does nothing.
     pub fn set(&mut self, pos: IVec3, block: Block) -> Vec<ChunkPos> {
-        let (w, d) = (WIDTH as i32, DEPTH as i32);
-        let (cx, cz) = (pos.x.div_euclid(w), pos.z.div_euclid(d));
-        let (x, z) = (pos.x.rem_euclid(w), pos.z.rem_euclid(d));
-        if !(0..HEIGHT as i32).contains(&pos.y) {
+        let (cx, cz) = chunk_at(pos.x, pos.z);
+        let (x, z) = local(pos);
+        if !is_valid_height(pos.y) {
             return Vec::new();
         }
         let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return Vec::new() };
-        chunk.set(x as usize, pos.y as usize, z as usize, block);
+        chunk.set(x, pos.y as usize, z, block);
+        self.remember_edit(pos, block);
 
         let mut dirty = vec![(cx, cz)];
         if x == 0 { dirty.push((cx - 1, cz)); }
-        if x == w - 1 { dirty.push((cx + 1, cz)); }
+        if x == WIDTH - 1 { dirty.push((cx + 1, cz)); }
         if z == 0 { dirty.push((cx, cz - 1)); }
-        if z == d - 1 { dirty.push((cx, cz + 1)); }
+        if z == DEPTH - 1 { dirty.push((cx, cz + 1)); }
         dirty.retain(|pos| self.chunks.contains_key(pos));
         dirty
     }
@@ -129,6 +156,15 @@ impl World {
     }
 }
 
+fn is_valid_height(y: i32) -> bool {
+    (0..HEIGHT as i32).contains(&y)
+}
+
+/// A block's (x, z) position within its chunk.
+fn local(pos: IVec3) -> (usize, usize) {
+    (pos.x.rem_euclid(WIDTH as i32) as usize, pos.z.rem_euclid(DEPTH as i32) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,11 +173,31 @@ mod tests {
     fn get_finds_blocks_at_negative_positions() {
         let mut chunk = Chunk::new();
         chunk.set(15, 3, 14, Block::Stone);
-        let world = World { chunks: HashMap::from([((-1, -1), chunk)]) };
+        let world = World { chunks: HashMap::from([((-1, -1), chunk)]), ..World::new(0, Vec::new()) };
         assert_eq!(world.get(-1, 3, -2), Block::Stone);
         assert_eq!(world.get(-2, 3, -2), Block::Air);
         assert_eq!(world.get(-1, -1, -2), Block::Air); // below the world
         assert_eq!(world.get(15, 3, 14), Block::Air); // chunk not loaded
+    }
+
+    #[test]
+    fn edits_survive_unloading() {
+        let (loaded, made) = (IVec3::new(-1, 200, -17), IVec3::new(-3, 0, -20));
+        // An earlier edit in the same spot is overruled, and an impossible one is ignored.
+        let edits = [(loaded, Block::Dirt), (loaded, Block::Grass), (IVec3::new(0, 999, 0), Block::Dirt)];
+        let mut world = World::new(0, edits.into());
+        let chunk = chunk_at(-1, -17);
+        assert_eq!(chunk, (-1, -2));
+        assert!(world.load(chunk));
+        assert!(!world.load(chunk));
+        assert!(!world.set(made, Block::Air).is_empty());
+
+        world.unload_except(|_| false);
+        assert_eq!(world.get(loaded.x, loaded.y, loaded.z), Block::Air);
+        assert!(world.load(chunk) && world.load((0, 0)));
+        assert_eq!(world.get(loaded.x, loaded.y, loaded.z), Block::Grass);
+        assert_eq!(world.get(made.x, made.y, made.z), Block::Air);
+        assert_eq!(world.get(made.x, made.y + 1, made.z), Block::Stone);
     }
 
     #[test]
