@@ -3,6 +3,7 @@ use glam::Vec3;
 
 use crate::{
     chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
+    skylight::SkyLight,
     textures::Texture,
     world::{ChunkPos, World},
 };
@@ -16,11 +17,13 @@ pub struct Vertex {
     pub texture: u32,
     /// The face's brightness.
     pub shade: f32,
+    /// How much daylight gets here, from 0 to 1.
+    pub daylight: f32,
 }
 
 impl Vertex {
-    const ATTRIBS: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32];
+    const ATTRIBS: [wgpu::VertexAttribute; 5] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -76,6 +79,7 @@ pub fn add_cube(
     indices: &mut Vec<u32>,
     centre: Vec3,
     size: f32,
+    daylight: f32,
     texture: impl Fn([i32; 3]) -> Option<Texture>,
 ) {
     for face in &FACES {
@@ -87,6 +91,7 @@ pub fn add_cube(
                 uv: uv.map(|coordinate| coordinate * size.min(1.0)),
                 texture: texture as u32,
                 shade: face.shade,
+                daylight,
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -97,6 +102,7 @@ pub fn add_cube(
 /// touches air. Blocks on the chunk's border are checked against the neighbouring chunk
 /// in `world`. Vertex positions are world positions.
 pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vertex>, Vec<u32>) {
+    let sky_light = SkyLight::new(world, (cx, cz), chunk);
     let (origin_x, origin_z) = (cx * WIDTH as i32, cz * DEPTH as i32);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -115,6 +121,7 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                     if neighbour != Block::Air {
                         continue; // hidden behind the neighbour
                     }
+                    let daylight = sky_light.at(nx, ny, nz);
                     let base = vertices.len() as u32;
                     for ([corner_x, corner_y, corner_z], uv) in face.corners.into_iter().zip(FACE_UVS) {
                         vertices.push(Vertex {
@@ -126,6 +133,7 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                             uv,
                             texture: texture as u32,
                             shade: face.shade,
+                            daylight,
                         });
                     }
                     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);

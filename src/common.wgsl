@@ -15,6 +15,7 @@ struct Camera {
     zenith: vec3<f32>,
     fog_end: f32,
     horizon: vec3<f32>,
+    eye_daylight: f32, // how much daylight there is around the player, from 0 to 1
     glow: vec3<f32>, // colour around the sun at sunrise and sunset
     glow_strength: f32,
     bubble_pos: vec3<f32>,

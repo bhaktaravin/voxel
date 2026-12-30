@@ -1,7 +1,7 @@
 //! Decides the shape of the land. Everything here depends only on the seed and the world
 //! position, so chunks can be generated in any order and still line up.
 
-use glam::{IVec2, Vec2};
+use glam::{IVec2, IVec3, Vec2, Vec3};
 
 use crate::chunk::{Block, HEIGHT};
 
@@ -89,6 +89,31 @@ fn gradient_noise(seed: u32, pos: Vec2) -> f32 {
     let near = lerp(corner(0, 0), corner(1, 0), fade.x);
     let far = lerp(corner(0, 1), corner(1, 1), fade.x);
     lerp(near, far, fade.y) * std::f32::consts::SQRT_2
+}
+
+/// The same in three dimensions.
+pub fn gradient_noise_3d(seed: u32, pos: Vec3) -> f32 {
+    let cell = pos.floor();
+    let within = pos - cell;
+    let cell = cell.as_ivec3();
+    let corner = |dx: i32, dy: i32, dz: i32| {
+        let offset = IVec3::new(dx, dy, dz);
+        let point = cell + offset;
+        let random = hash(hash(seed, point.truncate()), IVec2::new(point.z, 0));
+        // One of the twelve directions from the middle of a cube to its edges.
+        let sign = |bit: u32| if random >> bit & 1 == 0 { 1.0 } else { -1.0 };
+        let (a, b) = (sign(8), sign(9));
+        let slope = match random >> 16 & 0xff {
+            0..85 => Vec3::new(a, b, 0.0),
+            85..170 => Vec3::new(a, 0.0, b),
+            _ => Vec3::new(0.0, a, b),
+        };
+        slope.dot(within - offset.as_vec3())
+    };
+    let fade = within * within * within * (within * (within * 6.0 - 15.0) + 10.0);
+    let row = |y, z| lerp(corner(0, y, z), corner(1, y, z), fade.x);
+    let layer = |z| lerp(row(0, z), row(1, z), fade.y);
+    lerp(layer(0), layer(1), fade.z)
 }
 
 /// Scrambles a grid position into an evenly spread random-looking number.

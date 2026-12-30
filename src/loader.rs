@@ -13,6 +13,10 @@ use crate::{
 /// back and forth over a chunk border doesn't keep reloading the same chunks.
 const KEEP_MARGIN: i32 = 2;
 
+/// A chunk and its eight neighbours, which its mesh depends on for hidden faces and light.
+const AROUND: [ChunkPos; 9] =
+    [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+
 pub struct ChunkLoader {
     view_distance: i32,
     centre: ChunkPos,
@@ -76,7 +80,7 @@ impl ChunkLoader {
             let pos = (self.centre.0 + x, self.centre.1 + z);
             if !self.drawn.contains(&pos) {
                 // A mesh depends on the neighbours, so they have to be there first.
-                for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                for (dx, dz) in AROUND {
                     if world.load((pos.0 + dx, pos.1 + dz)) {
                         return Step::Loaded;
                     }
@@ -118,7 +122,7 @@ mod tests {
             match loader.step(world) {
                 Step::Loaded => {}
                 Step::Draw(pos) => {
-                    for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    for (dx, dz) in AROUND {
                         assert!(world.chunk((pos.0 + dx, pos.1 + dz)).is_some());
                     }
                     drawn.push(pos);

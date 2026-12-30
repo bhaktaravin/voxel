@@ -7,6 +7,7 @@ struct VertexIn {
     @location(1) uv: vec2<f32>,
     @location(2) texture: u32,
     @location(3) shade: f32, // per-face brightness so the faces are distinguishable without lighting
+    @location(4) daylight: f32,
 };
 
 struct VertexOut {
@@ -15,6 +16,7 @@ struct VertexOut {
     @location(1) @interpolate(flat) texture: u32,
     @location(2) shade: f32,
     @location(3) world_pos: vec3<f32>,
+    @location(4) daylight: f32,
 };
 
 @vertex
@@ -24,6 +26,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.uv = in.uv;
     out.texture = in.texture;
     out.shade = in.shade;
+    out.daylight = in.daylight;
     out.world_pos = in.position;
     return out;
 }
@@ -37,7 +40,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let fog = smoothstep(camera.fog_start, camera.fog_end, away);
     let nearness = saturate(1.0 - length(in.world_pos - camera.flash_pos) / 30.0);
     let light = vec3<f32>(3.0, 2.2, 1.2) * camera.flash * nearness * nearness;
-    var color = texel.rgb * (in.shade * camera.light + light);
+    let from_sky = camera.light * in.daylight * in.daylight;
+    // The player carries a lantern, which only shows where it is dark.
+    let lantern_reach = saturate(1.0 - distance(in.world_pos, camera.eye) / 22.0);
+    let lantern = vec3<f32>(1.0, 0.80, 0.55) * 1.1 * lantern_reach * lantern_reach * saturate(1.0 - 1.5 * from_sky.g);
+    // Never completely black.
+    let ambient = vec3<f32>(0.012, 0.013, 0.018);
+    var color = texel.rgb * (in.shade * (from_sky + lantern + ambient) + light);
     if camera.bubble_radius > 0.0 {
         // Grey inside the time bubble, with a bright line where its edge meets the world.
         let outside = distance(in.world_pos, camera.bubble_pos) - camera.bubble_radius;
@@ -45,6 +54,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         color = mix(color, grey * vec3<f32>(0.85, 0.97, 1.2), 1.0 - smoothstep(-0.4, 0.1, outside));
         color += vec3<f32>(0.15, 0.75, 1.0) * (1.0 - smoothstep(0.0, 0.25, abs(outside)));
     }
-    let sky = sky_color(normalize(in.world_pos - camera.eye));
+    // Underground, the distance fades into darkness instead of the sky.
+    let sky = sky_color(normalize(in.world_pos - camera.eye)) * max(in.daylight, camera.eye_daylight);
     return vec4<f32>(drain_color(mix(color, sky, fog)), 1.0);
 }

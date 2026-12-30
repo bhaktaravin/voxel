@@ -3,7 +3,7 @@
 A small block-building game written from scratch in Rust, with an endless world,
 explosions, and a key that rewinds time.
 
-![A house is blown up, then time runs backwards and it reassembles itself](docs/rewind.webp)
+![A flight through a cave, a time bubble healing one of two craters, a sunset, and everything rewinding](docs/tour.webp)
 
 ## Features
 
@@ -15,9 +15,13 @@ explosions, and a key that rewinds time.
 - **Explosions** with flying debris, light and a shockwave that throws you back.
 - **An endless world** of plains, forests and mountains, generated from a seed as you
   explore.
+- **Caves** under the hills, dark except near the entrances. You carry a lantern that lights
+  up what is close to you.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
 - **Automatic saving** of every change, including your place in the timeline.
+
+![A house is blown up, then time runs backwards and it reassembles itself](docs/rewind.webp)
 
 There are no image or sound files: every texture and sound is computed in code.
 
@@ -67,8 +71,8 @@ Changes are saved as you make them to `~/.local/share/voxel/seed-<seed>.txt`, or
 `$XDG_DATA_HOME` if that is set. It is a plain text file with one change per line. Delete it
 to start over with an untouched world.
 
-Only your changes are stored, not the land itself. After changing the terrain or tree
-settings, existing buildings may end up buried or floating.
+Only your changes are stored, not the land itself. After changing the terrain, cave
+or tree settings, existing buildings may end up buried or floating.
 
 ## Settings
 
@@ -79,6 +83,7 @@ There is no settings menu. These are constants at the top of the source files:
 | World seed (`SEED`), view distance (`VIEW_DISTANCE`), reach | `src/main.rs` |
 | Walking and flying speed, gravity, jump strength | `src/player.rs` |
 | Height of plains and mountains | `src/terrain.rs` |
+| Size and number of caves | `src/caves.rs` |
 | How many trees there are | `src/trees.rs` |
 | Size of explosions | `src/explosion.rs` |
 | Length of a day | `src/daylight.rs` |
@@ -90,9 +95,10 @@ There is no settings menu. These are constants at the top of the source files:
 |---|---|
 | `main.rs` | Window, input, and what happens each frame |
 | `world.rs`, `chunk.rs` | Stores blocks in chunks of 16 × 256 × 16, and finds the block you point at |
-| `terrain.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
+| `terrain.rs`, `caves.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
 | `loader.rs` | Loads chunks around you, nearest first, a little each frame |
 | `mesh.rs` | Turns chunks into triangles, leaving out faces nobody can see |
+| `skylight.rs` | Works out how much daylight reaches under roofs and into caves |
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `player.rs` | Movement and collision |

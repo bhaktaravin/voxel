@@ -64,7 +64,14 @@ mod tests {
         for pos in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
             world.load(pos);
         }
-        let centre = IVec3::new(0, 30, 0); // solid stone all around
+        let centre = IVec3::new(0, 30, 0);
+        for x in -8..=8 {
+            for y in -8..=8 {
+                for z in -8..=8 {
+                    world.set(centre + IVec3::new(x, y, z), Block::Stone); // fill any caves
+                }
+            }
+        }
         let distance = |pos: IVec3| (pos - centre).as_vec3().length();
         let mut explosion = Explosion::new(&world, centre);
         let mut destroyed = Vec::new();

@@ -1,4 +1,5 @@
 mod camera;
+mod caves;
 mod mesh;
 mod player;
 mod daylight;
@@ -8,6 +9,7 @@ mod history;
 mod hotbar;
 mod loader;
 mod renderer;
+mod skylight;
 mod save;
 mod sound;
 mod terrain;
@@ -30,6 +32,7 @@ use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::{Renderer, View};
 use save::Save;
+use skylight::daylight_at;
 use sound::{Effect, Sound};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
@@ -130,6 +133,9 @@ struct State {
     /// next of those will be undone.
     debris_queue: Option<(usize, f32)>,
     greyness: f32,
+    /// How much daylight there is around the player. Follows the real value with a delay, like
+    /// eyes getting used to the dark.
+    eye_daylight: f32,
     bubble: Option<Bubble>,
     /// Where the last bubble was and how far it is open, from 0 to 1.
     bubble_shape: (Vec3, f32),
@@ -183,6 +189,7 @@ impl ApplicationHandler for App {
             next_travel_sound: 0.0,
             debris_queue: None,
             greyness: 0.0,
+            eye_daylight: 1.0,
             bubble: None,
             bubble_shape: (Vec3::ZERO, 0.0),
             time_of_day: START_TIME * DAY_LENGTH,
@@ -258,17 +265,24 @@ impl ApplicationHandler for App {
                 };
                 // Kept within one day, so it stays precise however long the game runs.
                 state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
-                let (vertices, indices) = state.debris.mesh();
+                let (vertices, indices) = state.debris.mesh(|pos| {
+                    let block = pos.floor().as_ivec3();
+                    let under_the_sky = state.world.height(block.x, block.z).is_none_or(|height| block.y >= height as i32);
+                    if under_the_sky { 1.0 } else { 0.3 }
+                });
                 state.renderer.set_debris_mesh(&vertices, &indices);
                 state.flash.1 = (state.flash.1 - dt).max(0.0);
                 load_chunks(state);
                 state.camera.position = state.player.eye();
+                let daylight = daylight_at(&state.world, state.camera.position.floor().as_ivec3());
+                state.eye_daylight += (daylight - state.eye_daylight) * (1.0 - (-4.0 * dt).exp());
                 state.renderer.render(&View {
                     camera: &state.camera,
                     sky: Sky::at(state.time_of_day),
                     fog_end: state.loader.loaded_radius(),
                     selected: state.selected,
                     greyness: state.greyness,
+                    eye_daylight: state.eye_daylight,
                     flash: (state.flash.0, state.flash.1 / FLASH_TIME),
                     // Grows quickly at first, then settles.
                     bubble: (

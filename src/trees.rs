@@ -5,6 +5,7 @@
 use glam::{IVec2, IVec3, Vec2};
 
 use crate::{
+    caves::Caves,
     chunk::Block,
     terrain::{Terrain, fractal_noise, hash, smoothstep},
 };
@@ -57,7 +58,10 @@ fn tree_in_cell(terrain: &Terrain, cell: IVec2) -> Option<Tree> {
     }
 
     let column = terrain.column(pos.x, pos.y);
-    if column.block(column.top) != Block::Grass {
+    let ground = IVec3::new(pos.x, column.top as i32, pos.y);
+    if column.block(column.top) != Block::Grass
+        || Caves::new(terrain.seed(), ground, ground).is_open(ground, ground.y)
+    {
         return None;
     }
     Some(Tree {

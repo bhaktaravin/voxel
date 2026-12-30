@@ -4,6 +4,7 @@ use glam::{IVec3, Vec3};
 
 use crate::{
     chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
+    skylight,
     terrain::Terrain,
 };
 
@@ -113,12 +114,18 @@ impl World {
             .unwrap_or(Block::Air)
     }
 
+    /// One above the highest block in a column that keeps daylight out, if its chunk is loaded.
+    pub fn height(&self, x: i32, z: i32) -> Option<u16> {
+        let (x_in, z_in) = local(IVec3::new(x, 0, z));
+        Some(self.chunks.get(&chunk_at(x, z))?.height(x_in, z_in))
+    }
+
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         self.chunks.get(&pos)
     }
 
     /// Changes a block and returns the chunks whose mesh is now out of date: the block's own,
-    /// plus any neighbour it touches. In a chunk that isn't loaded, the change
+    /// plus any neighbour it touches or whose daylight it changes. In a chunk that isn't loaded, the change
     /// shows up once it is. Above and below the world this does nothing.
     pub fn set(&mut self, pos: IVec3, block: Block) -> Vec<ChunkPos> {
         let (cx, cz) = chunk_at(pos.x, pos.z);
@@ -128,7 +135,17 @@ impl World {
         }
         self.remember_edit(pos, block);
         let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return Vec::new() };
+        let height = chunk.height(x, z);
         chunk.set(x, pos.y as usize, z, block);
+        if chunk.height(x, z) != height {
+            // Light spreads sideways from here, possibly into other chunks.
+            let reach = skylight::REACH as i32 + 1;
+            let (first, last) = (chunk_at(pos.x - reach, pos.z - reach), chunk_at(pos.x + reach, pos.z + reach));
+            let mut dirty: Vec<_> =
+                (first.1..=last.1).flat_map(|z| (first.0..=last.0).map(move |x| (x, z))).collect();
+            dirty.retain(|pos| self.chunks.contains_key(pos));
+            return dirty;
+        }
 
         let mut dirty = vec![(cx, cz)];
         if x == 0 { dirty.push((cx - 1, cz)); }
@@ -228,11 +245,16 @@ mod tests {
     #[test]
     fn set_reports_every_chunk_to_remesh() {
         let mut world = World::empty();
-        let mut dirty = |x, y, z| {
-            let mut dirty = world.set(IVec3::new(x, y, z), Block::Stone);
+        let mut change = |x, y, z, block| {
+            let mut dirty = world.set(IVec3::new(x, y, z), block);
             dirty.sort();
             dirty
         };
+        // Throws a shadow that reaches into the next chunks.
+        assert_eq!(change(5, 50, 5, Block::Stone), [(-1, -1), (-1, 0), (0, -1), (0, 0)]);
+        assert_eq!(change(8, 50, 8, Block::Stone), [(0, 0)]);
+        // Leaves let light through, so only the blocks right next to them matter.
+        let mut dirty = |x, y, z| change(x, y, z, Block::Leaves);
         assert_eq!(dirty(5, 5, 5), [(0, 0)]);
         assert_eq!(dirty(0, 5, 5), [(-1, 0), (0, 0)]);
         assert_eq!(dirty(-1, 5, -1), [(-1, -1), (-1, 0), (0, -1)]);
@@ -240,7 +262,7 @@ mod tests {
         assert_eq!(dirty(5, -1, 5), []);
         assert_eq!(dirty(5, HEIGHT as i32, 5), []);
         assert_eq!(dirty(100, 5, 5), []);
-        assert_eq!(world.get(-1, 5, -1), Block::Stone);
+        assert_eq!(world.get(-1, 5, -1), Block::Leaves);
     }
 
     #[test]

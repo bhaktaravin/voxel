@@ -37,7 +37,7 @@ struct CameraUniform {
     zenith: [f32; 3],
     fog_end: f32,
     horizon: [f32; 3],
-    padding: f32,
+    eye_daylight: f32,
     glow: [f32; 3],
     glow_strength: f32,
     bubble_pos: [f32; 3],
@@ -58,6 +58,8 @@ pub struct View<'a> {
     pub flash: (Vec3, f32),
     /// Centre and radius of the time bubble. The radius is 0 if there is none.
     pub bubble: (Vec3, f32),
+    /// How much daylight there is around the player, from 0 to 1.
+    pub eye_daylight: f32,
 }
 
 /// One mesh on the GPU.
@@ -458,7 +460,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, sky, fog_end, selected, greyness, flash, bubble } = *view;
+        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight } = *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
             screen_to_direction: camera.screen_to_direction().to_cols_array_2d(),
@@ -473,7 +475,7 @@ impl Renderer {
             zenith: sky.zenith.to_array(),
             fog_end,
             horizon: sky.horizon.to_array(),
-            padding: 0.0,
+            eye_daylight,
             glow: GLOW.to_array(),
             glow_strength: sky.glow_strength,
             bubble_pos: bubble.0.to_array(),

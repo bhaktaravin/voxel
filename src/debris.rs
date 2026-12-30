@@ -111,12 +111,14 @@ impl Debris {
         });
     }
 
-    pub fn mesh(&self) -> (Vec<Vertex>, Vec<u32>) {
+    /// `daylight` says how much of it there is at a position.
+    pub fn mesh(&self, daylight: impl Fn(Vec3) -> f32) -> (Vec<Vertex>, Vec<u32>) {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         for particle in &self.particles {
             // Shrinks away towards the end instead of vanishing suddenly.
             let size = particle.size * (1.0 - (particle.age / particle.life()).powi(3));
-            add_cube(&mut vertices, &mut indices, particle.position(), size, |normal| match particle.look {
+            let position = particle.position();
+            add_cube(&mut vertices, &mut indices, position, size, daylight(position), |normal| match particle.look {
                 Look::Block(block) => face_texture(block, normal),
                 Look::Fire => Some(Texture::Fire),
             });
@@ -172,7 +174,7 @@ mod tests {
             debris.shatter(IVec3::ZERO, Block::Dirt, Vec3::ZERO, 4, 0.0);
         }
         assert_eq!(debris.particles.len(), MAX_PARTICLES);
-        let (vertices, indices) = debris.mesh();
+        let (vertices, indices) = debris.mesh(|_| 1.0);
         assert_eq!((vertices.len(), indices.len()), (MAX_PARTICLES * 24, MAX_PARTICLES * 36));
         debris.update(LIFE + 0.01);
         assert!(debris.particles.is_empty());
