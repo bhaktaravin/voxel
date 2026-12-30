@@ -1,8 +1,8 @@
 //! Remembers the player's edits between runs. The terrain itself isn't stored, since the seed
 //! recreates it.
 //!
-//! The file has one line per event, oldest first: `x y z block` for an edit, or `undo` or
-//! `redo` for a step through time. Lines are only ever added to the end, so a crash can't
+//! The file has one line per event, oldest first: `x y z block` for an edit, `blast`
+//! before the first edit of an explosion, or `undo` or `redo` for a step through time. Lines are only ever added to the end, so a crash can't
 //! damage earlier ones.
 
 use std::{
@@ -47,6 +47,7 @@ impl Save {
     pub fn record(&mut self, event: Event) -> io::Result<()> {
         let line = match event {
             Event::Edit(pos, block) => format!("{} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block)),
+            Event::Blast => "blast\n".to_string(),
             Event::Undo => "undo\n".to_string(),
             Event::Redo => "redo\n".to_string(),
         };
@@ -66,6 +67,7 @@ pub fn path_for_seed(seed: u32) -> PathBuf {
 
 fn parse_event(line: &str) -> Option<Event> {
     match line.trim() {
+        "blast" => return Some(Event::Blast),
         "undo" => return Some(Event::Undo),
         "redo" => return Some(Event::Redo),
         _ => {}
@@ -140,6 +142,7 @@ mod tests {
             Event::Undo,
             Event::Redo,
             Event::Edit(IVec3::new(0, 0, 0), Block::Grass),
+            Event::Blast,
             Event::Edit(IVec3::new(1, 2, 3), Block::Air),
         ];
         // Two sessions, to check that the second one adds to the first.

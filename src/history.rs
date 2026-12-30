@@ -11,6 +11,8 @@ use crate::chunk::Block;
 pub enum Event {
     /// The player turned the block at this position into another.
     Edit(IVec3, Block),
+    /// The next edit is the first of an explosion, at its centre.
+    Blast,
     /// Time went back by one edit.
     Undo,
     /// Time went forward again by one edit.
@@ -22,6 +24,8 @@ struct Edit {
     block: Block,
     /// Index of the edit before this one in the same position.
     previous: Option<usize>,
+    /// Whether an explosion began with this edit.
+    is_blast: bool,
 }
 
 #[derive(Default)]
@@ -32,6 +36,8 @@ pub struct History {
     now: usize,
     /// Index of the last edit in each position, at the current point in time.
     latest: HashMap<IVec3, usize>,
+    /// Whether the next edit will be the first of an explosion.
+    blast_is_next: bool,
 }
 
 impl History {
@@ -40,6 +46,7 @@ impl History {
         for event in events {
             match event {
                 Event::Edit(pos, block) => history.edit(*pos, *block),
+                Event::Blast => history.blast(),
                 Event::Undo => _ = history.undo(),
                 Event::Redo => _ = history.redo(),
             }
@@ -66,11 +73,22 @@ impl History {
         self.now < self.edits.len()
     }
 
+    /// Announces that the next edit is the first of an explosion.
+    pub fn blast(&mut self) {
+        self.blast_is_next = true;
+    }
+
+    /// Whether an explosion began with edit number `index`.
+    pub fn is_blast(&self, index: usize) -> bool {
+        self.edits[index].is_blast
+    }
+
     /// Adds an edit. Changing the past replaces the old future.
     pub fn edit(&mut self, pos: IVec3, block: Block) {
         self.edits.truncate(self.now);
         let previous = self.latest.insert(pos, self.now);
-        self.edits.push(Edit { pos, block, previous });
+        let is_blast = std::mem::take(&mut self.blast_is_next);
+        self.edits.push(Edit { pos, block, previous, is_blast });
         self.now += 1;
     }
 
@@ -116,6 +134,14 @@ mod tests {
         assert_eq!(history.undo(), Some((A, None)));
         assert_eq!(history.undo(), None);
         assert_eq!(history.redo(), Some((A, Block::Stone)));
+    }
+
+    #[test]
+    fn only_the_first_edit_after_a_blast_is_marked() {
+        use Event::*;
+        let events = [Edit(A, Block::Stone), Blast, Edit(A, Block::Air), Edit(B, Block::Air), Undo, Redo];
+        let history = History::from_events(&events);
+        assert_eq!([0, 1, 2].map(|index| history.is_blast(index)), [false, true, false]);
     }
 
     #[test]

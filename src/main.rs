@@ -8,6 +8,7 @@ mod hotbar;
 mod loader;
 mod renderer;
 mod save;
+mod sound;
 mod terrain;
 mod textures;
 mod trees;
@@ -27,6 +28,7 @@ use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::{Renderer, View};
 use save::Save;
+use sound::{Effect, Sound};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
@@ -58,6 +60,9 @@ const SHOCKWAVE_SPEED: f32 = 24.0;
 /// Seconds the light of an explosion takes to fade.
 const FLASH_TIME: f32 = 0.35;
 
+/// Seconds between the sounds of blocks changing during time travel.
+const TRAVEL_SOUND_INTERVAL: f32 = 0.05;
+
 /// The most edits per second to undo or redo while a time travel key is held.
 const MAX_TRAVEL_SPEED: f32 = 400.0;
 
@@ -80,12 +85,15 @@ struct State {
     history: History,
     explosions: Vec<Explosion>,
     debris: Debris,
+    sound: Sound,
     /// Where the last explosion was, and the seconds of light left from it.
     flash: (Vec3, f32),
     /// Seconds spent in the current stretch of time travel.
     travel_time: f32,
     /// Edits due to be undone or redone, counting fractions.
     pending_edits: f32,
+    /// The `travel_time` from which the next block sound may play.
+    next_travel_sound: f32,
     /// Going back, debris has to set off before the edit it belongs to is undone. This is
     /// the number of edits it hasn't been sent for yet, and the `travel_time` at which the
     /// next of those will be undone.
@@ -132,9 +140,11 @@ impl ApplicationHandler for App {
             history,
             explosions: Vec::new(),
             debris: Debris::default(),
+            sound: Sound::new(),
             flash: (Vec3::ZERO, 0.0),
             travel_time: 0.0,
             pending_edits: 1.0,
+            next_travel_sound: 0.0,
             debris_queue: None,
             greyness: 0.0,
             selected: 0,
@@ -199,6 +209,7 @@ impl ApplicationHandler for App {
                 let backwards = travel_in_time(state, dt);
                 update_explosions(state, dt);
                 state.debris.update(if backwards { -dt } else { dt });
+                state.sound.set_backwards(backwards);
                 let (vertices, indices) = state.debris.mesh();
                 state.renderer.set_debris_mesh(&vertices, &indices);
                 state.flash.1 = (state.flash.1 - dt).max(0.0);
@@ -295,11 +306,21 @@ fn set_blocks(state: &mut State, positions: &[IVec3], block: Block) {
 fn explode(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE) {
         let explosion = Explosion::new(&state.world, hit.block);
-        state.debris.fireball(explosion.centre);
         state.player.knock_back(explosion.centre, SHOCKWAVE_RANGE, SHOCKWAVE_SPEED);
-        state.flash = (explosion.centre, FLASH_TIME);
+        show_blast(state, explosion.centre);
         state.explosions.push(explosion);
+        // The centre goes right away, to mark the explosion on the timeline.
+        state.history.blast();
+        record(state, Event::Blast);
+        set_blocks(state, &[hit.block], Block::Air);
     }
+}
+
+/// The fire, light and noise of an explosion.
+fn show_blast(state: &mut State, centre: Vec3) {
+    state.debris.fireball(centre);
+    state.flash = (centre, FLASH_TIME);
+    state.sound.play(Effect::Boom, centre, &state.camera, 0.0);
 }
 
 fn update_explosions(state: &mut State, dt: f32) {
@@ -342,17 +363,21 @@ fn travel_speed(seconds: f32) -> f32 {
     (8.0 + 20.0 * seconds + 100.0 * seconds * seconds).min(MAX_TRAVEL_SPEED)
 }
 
-/// Launches debris towards the blocks that are about to reappear, timed to arrive with them.
+/// Launches debris towards the blocks that are about to reappear, and starts the sound of
+/// explosions that are about to be undone, all timed to arrive at that moment.
 fn send_debris_home(state: &mut State) {
     let (mut left, mut undone_at) = state.debris_queue.unwrap_or((state.history.past().len(), 0.0));
     while left > 0 && undone_at < state.travel_time + debris::LIFE {
         left -= 1;
         let (pos, block, previous) = state.history.edit_at(left);
+        let time_left = (undone_at - state.travel_time).max(0.0);
         if block == Block::Air {
             let returning = previous.unwrap_or_else(|| state.world.original(pos));
             let velocity = state.debris.burst_velocity();
-            let time_left = (undone_at - state.travel_time).max(0.0);
             state.debris.shatter(pos, returning, velocity, 1, time_left);
+        }
+        if state.history.is_blast(left) {
+            state.sound.play(Effect::Boom, pos.as_vec3() + 0.5, &state.camera, time_left);
         }
         undone_at += 1.0 / travel_speed(undone_at);
     }
@@ -376,11 +401,14 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
         state.travel_time = 0.0;
         state.world.forget_originals();
         state.debris_queue = None;
+        state.next_travel_sound = 0.0;
         state.pending_edits = 1.0; // so that a short tap moves by one edit
         return false;
     }
 
     state.explosions.clear(); // whatever they were still going to do now never happens
+    // Before starting any sounds, because it decides which way they play.
+    state.sound.set_backwards(back);
     if back {
         send_debris_home(state);
     }
@@ -397,6 +425,18 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
             state.history.redo().map(|(pos, block)| (pos, block, Event::Redo))
         };
         let Some((pos, block, event)) = step else { break };
+        // Undoing leaves the index just past the present, redoing just before it.
+        let index = state.history.past().len() - forward as usize;
+        if forward && state.history.is_blast(index) {
+            show_blast(state, pos.as_vec3() + 0.5);
+        }
+        if state.travel_time >= state.next_travel_sound {
+            state.next_travel_sound = state.travel_time + TRAVEL_SOUND_INTERVAL;
+            let effect = if state.history.edit_at(index).1 == Block::Air { Effect::Break } else { Effect::Place };
+            // Backwards, it starts from its end.
+            let age = if back { f32::INFINITY } else { 0.0 };
+            state.sound.play(effect, pos.as_vec3() + 0.5, &state.camera, age);
+        }
         if event == Event::Redo && block == Block::Air {
             let broken = state.world.get(pos.x, pos.y, pos.z);
             let velocity = state.debris.burst_velocity();
@@ -414,6 +454,7 @@ fn break_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
         let block = state.world.get(hit.block.x, hit.block.y, hit.block.z);
         state.debris.shatter(hit.block, block, Vec3::Y * 2.0, 6, 0.0);
+        state.sound.play(Effect::Break, hit.block.as_vec3() + 0.5, &state.camera, 0.0);
         set_blocks(state, &[hit.block], Block::Air);
     }
 }
@@ -423,6 +464,7 @@ fn place_block(state: &mut State) {
         let target = hit.block + hit.normal;
         // Don't place blocks inside the player.
         if !state.player.overlaps(target) {
+            state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
             set_blocks(state, &[target], hotbar::BLOCKS[state.selected]);
         }
     }
