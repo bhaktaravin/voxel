@@ -2,6 +2,7 @@ mod camera;
 mod mesh;
 mod player;
 mod renderer;
+mod save;
 mod terrain;
 mod chunk; 
 mod world;
@@ -14,6 +15,7 @@ use chunk::Block;
 use glam::{IVec3, Vec3};
 use player::Player;
 use renderer::Renderer;
+use save::Save;
 use world::{ChunkPos, World};
 use winit::{
     application::ApplicationHandler,
@@ -42,6 +44,8 @@ struct State {
     camera: Camera,
     player: Player,
     world: World,
+    /// `None` if the save file couldn't be opened.
+    save: Option<Save>,
     /// What the right mouse button places.
     selected: Block,
     keys_down: HashSet<KeyCode>,
@@ -69,7 +73,8 @@ impl ApplicationHandler for App {
             pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
 
         let start = Instant::now();
-        let world = World::generate(SEED, WORLD_RADIUS);
+        let mut world = World::generate(SEED, WORLD_RADIUS);
+        let save = load_edits(&mut world);
         for (pos, _) in world.chunks() {
             upload_chunk(&mut renderer, &world, pos);
         }
@@ -83,6 +88,7 @@ impl ApplicationHandler for App {
             camera,
             player,
             world,
+            save,
             selected: Block::Stone,
             keys_down: HashSet::new(),
             mouse_grabbed: false,
@@ -165,6 +171,24 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Applies the edits from earlier runs to a freshly generated world.
+fn load_edits(world: &mut World) -> Option<Save> {
+    let path = save::path_for_seed(SEED);
+    match Save::open(&path) {
+        Ok((save, edits)) => {
+            log::info!("Loaded {} edits from {}", edits.len(), path.display());
+            for (pos, block) in edits {
+                world.set(pos, block);
+            }
+            Some(save)
+        }
+        Err(error) => {
+            log::error!("Edits won't be saved, couldn't open {}: {error}", path.display());
+            None
+        }
+    }
+}
+
 /// On the ground in the middle of the world.
 fn spawn_point(world: &World) -> Vec3 {
     Vec3::new(0.5, world.surface(0, 0) as f32, 0.5)
@@ -179,8 +203,17 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
 }
 
 fn set_block(state: &mut State, pos: IVec3, block: Block) {
-    for chunk in state.world.set(pos, block) {
+    let changed = state.world.set(pos, block);
+    if changed.is_empty() {
+        return; // outside the world
+    }
+    for chunk in changed {
         upload_chunk(&mut state.renderer, &state.world, chunk);
+    }
+    if let Some(save) = &mut state.save {
+        if let Err(error) = save.record(pos, block) {
+            log::error!("Couldn't save an edit: {error}");
+        }
     }
 }
 
