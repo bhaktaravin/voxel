@@ -53,7 +53,7 @@ const FACES: [Face; 6] = [
 const FACE_UVS: [[f32; 2]; 4] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
 
 /// The texture on the side of a block facing `normal`, or `None` if the block is invisible.
-fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
+pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
     match block {
         Block::Air => None,
         Block::Stone => Some(Texture::Stone),

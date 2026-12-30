@@ -1,6 +1,7 @@
 mod camera;
 mod mesh;
 mod player;
+mod hotbar;
 mod loader;
 mod renderer;
 mod save;
@@ -54,8 +55,8 @@ struct State {
     loader: ChunkLoader,
     /// `None` if the save file couldn't be opened.
     save: Option<Save>,
-    /// What the right mouse button places.
-    selected: Block,
+    /// The hotbar slot whose block the right mouse button places.
+    selected: usize,
     keys_down: HashSet<KeyCode>,
     mouse_grabbed: bool,
     last_frame: Instant,
@@ -74,7 +75,7 @@ impl ApplicationHandler for App {
         }
         let window = Arc::new(
             event_loop
-                .create_window(Window::default_attributes().with_title("voxel - Stone"))
+                .create_window(Window::default_attributes().with_title("voxel"))
                 .expect("create window"),
         );
         let renderer =
@@ -92,7 +93,7 @@ impl ApplicationHandler for App {
             world,
             loader: ChunkLoader::new(VIEW_DISTANCE),
             save,
-            selected: Block::Stone,
+            selected: 0,
             keys_down: HashSet::new(),
             mouse_grabbed: false,
             last_frame: Instant::now(),
@@ -117,12 +118,11 @@ impl ApplicationHandler for App {
                     }
                     match code {
                         KeyCode::KeyF if !repeat => state.player.toggle_flying(),
-                        KeyCode::Digit1 => select_block(state, Block::Stone),
-                        KeyCode::Digit2 => select_block(state, Block::Dirt),
-                        KeyCode::Digit3 => select_block(state, Block::Grass),
-                        KeyCode::Digit4 => select_block(state, Block::Wood),
-                        KeyCode::Digit5 => select_block(state, Block::Leaves),
-                        _ => {}
+                        _ => {
+                            if let Some(slot) = hotbar::slot_for_key(code) {
+                                state.selected = slot;
+                            }
+                        }
                     }
                     state.keys_down.insert(code);
                 }
@@ -153,7 +153,7 @@ impl ApplicationHandler for App {
                 }
                 load_chunks(state);
                 state.camera.position = state.player.eye();
-                state.renderer.render(&state.camera, state.loader.loaded_radius());
+                state.renderer.render(&state.camera, state.loader.loaded_radius(), state.selected);
             }
             _ => {}
         }
@@ -251,14 +251,9 @@ fn place_block(state: &mut State) {
         let target = hit.block + hit.normal;
         // Don't place blocks inside the player.
         if !state.player.overlaps(target) {
-            set_block(state, target, state.selected);
+            set_block(state, target, hotbar::BLOCKS[state.selected]);
         }
     }
-}
-
-fn select_block(state: &mut State, block: Block) {
-    state.selected = block;
-    state.window.set_title(&format!("voxel - {block:?}"));
 }
 
 fn set_mouse_grab(state: &mut State, grab: bool) {

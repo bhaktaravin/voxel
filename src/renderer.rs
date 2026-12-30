@@ -6,6 +6,7 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::{
     camera::Camera,
+    hotbar::{self, HotbarVertex},
     mesh::Vertex,
     textures,
     world::ChunkPos,
@@ -47,6 +48,8 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     crosshair_pipeline: wgpu::RenderPipeline,
+    hotbar_pipeline: wgpu::RenderPipeline,
+    hotbar_vertices: wgpu::Buffer,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
@@ -232,7 +235,16 @@ impl Renderer {
             cache: None,
         });
 
-        // --- Crosshair pipeline: inverts the colours behind it, ignores depth ---
+        // Things drawn over the world take part in the same pass but ignore its depth.
+        let overlay_depth = wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+
+        // --- Crosshair pipeline: inverts the colours behind it ---
         let crosshair_shader = device.create_shader_module(wgpu::include_wgsl!("crosshair.wgsl"));
         let crosshair_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("crosshair pipeline layout"),
@@ -264,16 +276,49 @@ impl Renderer {
                 compilation_options: Default::default(),
             }),
             primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            depth_stencil: Some(overlay_depth.clone()),
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
+        });
+
+        // --- Hotbar pipeline ---
+        let hotbar_shader = device.create_shader_module(wgpu::include_wgsl!("hotbar.wgsl"));
+        let hotbar_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("hotbar pipeline layout"),
+            bind_group_layouts: &[Some(&texture_layout)],
+            immediate_size: 0,
+        });
+        let hotbar_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hotbar pipeline"),
+            layout: Some(&hotbar_layout),
+            vertex: wgpu::VertexState {
+                module: &hotbar_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(HotbarVertex::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &hotbar_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(overlay_depth),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let hotbar_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hotbar vertices"),
+            size: (hotbar::VERTEX_COUNT * std::mem::size_of::<HotbarVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
 
         Self {
@@ -284,6 +329,8 @@ impl Renderer {
             depth_view,
             pipeline,
             crosshair_pipeline,
+            hotbar_pipeline,
+            hotbar_vertices,
             camera_buffer,
             camera_bind_group,
             texture_bind_group,
@@ -328,8 +375,9 @@ impl Renderer {
         self.config.width as f32 / self.config.height as f32
     }
 
-    /// Nothing beyond `fog_end` blocks from the camera can be seen.
-    pub fn render(&mut self, camera: &Camera, fog_end: f32) {
+    /// Nothing beyond `fog_end` blocks from the camera can be seen. `selected` is the hotbar
+    /// slot to highlight.
+    pub fn render(&mut self, camera: &Camera, fog_end: f32, selected: usize) {
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
             eye: camera.position.to_array(),
@@ -338,6 +386,8 @@ impl Renderer {
             fog_end,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        let hotbar = hotbar::vertices(selected, (self.config.width, self.config.height));
+        self.queue.write_buffer(&self.hotbar_vertices, 0, bytemuck::cast_slice(&hotbar));
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -391,6 +441,12 @@ impl Renderer {
                 pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
 
+            pass.set_pipeline(&self.hotbar_pipeline);
+            pass.set_bind_group(0, &self.texture_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.hotbar_vertices.slice(..));
+            pass.draw(0..hotbar::VERTEX_COUNT as u32, 0..1);
+
+            // Last, because it changes the scissor rect.
             // Crosshair: a horizontal bar, then the vertical one in two halves so that the
             // middle isn't inverted twice.
             const ARM: u32 = 9;
