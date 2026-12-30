@@ -1,14 +1,34 @@
 use std::{collections::HashMap, sync::Arc};
 
+use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::{
+    camera::Camera,
     mesh::{self, Vertex},
     world::ChunkPos,
 };
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Linear RGB. Also the fog colour, so distant land fades into the sky.
+const SKY_COLOR: [f32; 3] = [0.47, 0.65, 1.0];
+
+/// Where the fog begins, as a fraction of the distance at which it hides everything.
+const FOG_START: f32 = 0.6;
+
+/// Matches `Camera` in shader.wgsl. Each `vec3` there is padded to 16 bytes, which the
+/// single number after it fills up.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CameraUniform {
+    view_proj: [[f32; 4]; 4],
+    eye: [f32; 3],
+    fog_start: f32,
+    fog_color: [f32; 3],
+    fog_end: f32,
+}
 
 /// One chunk's mesh on the GPU.
 struct ChunkBuffers {
@@ -72,7 +92,7 @@ impl Renderer {
         // --- Camera uniform (group 0) ---
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
-            size: std::mem::size_of::<[[f32; 4]; 4]>() as u64,
+            size: std::mem::size_of::<CameraUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -80,7 +100,7 @@ impl Renderer {
             label: Some("camera layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -297,9 +317,16 @@ impl Renderer {
         self.config.width as f32 / self.config.height as f32
     }
 
-    pub fn render(&mut self, view_proj: glam::Mat4) {
-        self.queue
-            .write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&view_proj.to_cols_array()));
+    /// Nothing beyond `fog_end` blocks from the camera can be seen.
+    pub fn render(&mut self, camera: &Camera, fog_end: f32) {
+        let uniform = CameraUniform {
+            view_proj: camera.view_proj().to_cols_array_2d(),
+            eye: camera.position.to_array(),
+            fog_start: fog_end * FOG_START,
+            fog_color: SKY_COLOR,
+            fog_end,
+        };
+        self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -323,8 +350,12 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        // sky blue
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.47, g: 0.65, b: 1.0, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: SKY_COLOR[0] as f64,
+                            g: SKY_COLOR[1] as f64,
+                            b: SKY_COLOR[2] as f64,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

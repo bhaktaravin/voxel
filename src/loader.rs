@@ -3,7 +3,10 @@
 
 use std::collections::HashSet;
 
-use crate::world::{ChunkPos, World};
+use crate::{
+    chunk::WIDTH,
+    world::{ChunkPos, World},
+};
 
 /// How much further away than the view distance a chunk must be before it is dropped. A chunk
 /// at the edge of view needs its neighbours, one further out; the rest is slack, so walking
@@ -87,6 +90,14 @@ impl ChunkLoader {
         Step::Done
     }
 
+    /// How far the player can see, in blocks, without reaching a chunk outside the view
+    /// distance, wherever they stand in their own chunk.
+    pub fn loaded_radius(&self) -> f32 {
+        // In the worst case, player and chunk face each other with their nearest corners,
+        // which takes one chunk's diagonal off the distance.
+        (self.view_distance as f32 - std::f32::consts::SQRT_2) * WIDTH as f32
+    }
+
     pub fn is_drawn(&self, pos: ChunkPos) -> bool {
         self.drawn.contains(&pos)
     }
@@ -126,6 +137,23 @@ mod tests {
         assert_eq!(drawn[0], (-5, 2));
         assert!(drawn.is_sorted_by_key(|pos| distance_squared((-5, 2), *pos)));
         assert_eq!(drawn.len(), 29); // grid points in a circle of radius 3
+    }
+
+    #[test]
+    fn nothing_missing_is_within_the_loaded_radius() {
+        for view_distance in 2..=20 {
+            let loader = ChunkLoader::new(view_distance);
+            let reach = view_distance + 2;
+            for x in -reach..=reach {
+                for z in -reach..=reach {
+                    if !loader.offsets.contains(&(x, z)) {
+                        // Gap between chunk (0, 0) and this one on each axis, in blocks.
+                        let gap = |offset: i32| ((offset.abs() - 1).max(0) * WIDTH as i32) as f32;
+                        assert!(gap(x).hypot(gap(z)) >= loader.loaded_radius());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

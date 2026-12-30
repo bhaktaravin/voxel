@@ -149,7 +149,7 @@ impl ApplicationHandler for App {
                 }
                 load_chunks(state);
                 state.camera.position = state.player.eye();
-                state.renderer.render(state.camera.view_proj());
+                state.renderer.render(&state.camera, state.loader.loaded_radius());
             }
             _ => {}
         }
