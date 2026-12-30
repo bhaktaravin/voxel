@@ -1,11 +1,15 @@
-use crate::terrain::Terrain;
+use glam::{IVec2, IVec3};
+
+use crate::{terrain::Terrain, trees};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Block {
     Air, 
     Stone, 
     Dirt, 
-    Grass
+    Grass,
+    Wood,
+    Leaves,
 }
 
 
@@ -24,7 +28,7 @@ impl Chunk {
         }
     }
 
-    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain.
+    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain and trees.
     pub fn generate(terrain: &Terrain, (cx, cz): (i32, i32)) -> Self {
         let mut chunk = Self::new();
         for z in 0..DEPTH {
@@ -32,6 +36,24 @@ impl Chunk {
                 let column = terrain.column(cx * WIDTH as i32 + x as i32, cz * DEPTH as i32 + z as i32);
                 for y in 0..=column.top {
                     chunk.set(x, y, z, column.block(y));
+                }
+            }
+        }
+
+        let origin = IVec3::new(cx * WIDTH as i32, 0, cz * DEPTH as i32);
+        let corner = IVec2::new(origin.x, origin.z);
+        let opposite = corner + IVec2::new(WIDTH as i32, DEPTH as i32) - 1;
+        for tree in trees::trees_in(terrain, corner, opposite) {
+            for (pos, block) in tree.blocks() {
+                let pos = pos - origin;
+                // Parts outside this chunk are placed by the neighbour.
+                let fits = match chunk.try_get(pos.x, pos.y, pos.z) {
+                    Some(Block::Air) => true,
+                    Some(Block::Leaves) => block == Block::Wood,
+                    _ => false,
+                };
+                if fits {
+                    chunk.set(pos.x as usize, pos.y as usize, pos.z as usize, block);
                 }
             }
         }

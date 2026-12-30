@@ -4,7 +4,15 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 4] = [Texture::Stone, Texture::Dirt, Texture::GrassTop, Texture::GrassSide];
+pub const ALL: [Texture; 7] = [
+    Texture::Stone,
+    Texture::Dirt,
+    Texture::GrassTop,
+    Texture::GrassSide,
+    Texture::WoodSide,
+    Texture::WoodEnd,
+    Texture::Leaves,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Texture {
@@ -12,11 +20,18 @@ pub enum Texture {
     Dirt,
     GrassTop,
     GrassSide,
+    WoodSide,
+    WoodEnd,
+    Leaves,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
 const DIRT: [u8; 3] = [134, 97, 70];
 const GRASS: [u8; 3] = [89, 170, 63];
+const BARK: [u8; 3] = [104, 78, 48];
+const WOOD: [u8; 3] = [186, 148, 92];
+const LEAVES: [u8; 3] = [58, 122, 40];
+const LEAVES_SHADOW: [u8; 3] = [36, 82, 26];
 
 impl Texture {
     /// The sRGB colour of a pixel. Row 0 is the top of the block.
@@ -31,6 +46,18 @@ impl Texture {
                 let hang = 2 + (noise(4, x, 0) * 2.99) as u32;
                 if y < hang { (GRASS, noise(3, x, y)) } else { (DIRT, noise(2, x, y)) }
             }
+            // Mostly the same brightness down a column, which gives upright grooves.
+            Texture::WoodSide => (BARK, 0.7 * noise(5, x, 0) + 0.3 * noise(6, x, y)),
+            Texture::WoodEnd => {
+                // Distance from the edge: a rim of bark, then alternating rings.
+                let ring = x.min(y).min(SIZE - 1 - x).min(SIZE - 1 - y);
+                match ring {
+                    0 => (BARK, noise(6, x, y)),
+                    _ => (WOOD, 0.7 * (ring % 2) as f32 + 0.3 * noise(6, x, y)),
+                }
+            }
+            Texture::Leaves if noise(7, x, y) < 0.3 => (LEAVES_SHADOW, noise(8, x, y)),
+            Texture::Leaves => (LEAVES, noise(8, x, y)),
         };
         color.map(|channel| (channel as f32 * (0.75 + 0.25 * brightness)) as u8)
     }

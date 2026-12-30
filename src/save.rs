@@ -75,6 +75,8 @@ fn block_name(block: Block) -> &'static str {
         Block::Stone => "stone",
         Block::Dirt => "dirt",
         Block::Grass => "grass",
+        Block::Wood => "wood",
+        Block::Leaves => "leaves",
     }
 }
 
@@ -84,6 +86,8 @@ fn block_from_name(name: &str) -> Option<Block> {
         "stone" => Some(Block::Stone),
         "dirt" => Some(Block::Dirt),
         "grass" => Some(Block::Grass),
+        "wood" => Some(Block::Wood),
+        "leaves" => Some(Block::Leaves),
         _ => None,
     }
 }
@@ -106,6 +110,13 @@ mod tests {
     impl Drop for TempFolder {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn every_block_name_can_be_read_back() {
+        for block in [Block::Air, Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves] {
+            assert_eq!(block_from_name(block_name(block)), Some(block));
         }
     }
 

@@ -29,6 +29,10 @@ impl Terrain {
         Self { seed }
     }
 
+    pub fn seed(&self) -> u32 {
+        self.seed
+    }
+
     pub fn column(&self, x: i32, z: i32) -> Column {
         let pos = Vec2::new(x as f32, z as f32);
         // Each use of noise gets its own seed so the patterns are unrelated.
@@ -58,7 +62,7 @@ impl Column {
 
 /// Several layers of noise, each twice as fine and half as strong as the one before:
 /// large shapes with small detail on top. Stays within -1..1.
-fn fractal_noise(seed: u32, pos: Vec2, octaves: u32) -> f32 {
+pub fn fractal_noise(seed: u32, pos: Vec2, octaves: u32) -> f32 {
     let (mut sum, mut total, mut strength, mut scale) = (0.0, 0.0, 1.0, 1.0);
     for octave in 0..octaves {
         sum += strength * gradient_noise(seed.wrapping_add(octave), pos * scale);
@@ -88,7 +92,7 @@ fn gradient_noise(seed: u32, pos: Vec2) -> f32 {
 }
 
 /// Scrambles a grid position into an evenly spread random-looking number.
-fn hash(seed: u32, pos: IVec2) -> u32 {
+pub fn hash(seed: u32, pos: IVec2) -> u32 {
     let mut h = seed;
     for value in [pos.x as u32, pos.y as u32] {
         h = (h ^ value).wrapping_mul(0x9E37_79B1);
@@ -103,7 +107,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// 0 below `low`, 1 above `high`, and a smooth ramp in between.
-fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
+pub fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
     let t = ((value - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

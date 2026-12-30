@@ -63,6 +63,9 @@ fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
             -1 => Texture::Dirt,
             _ => Texture::GrassSide,
         }),
+        Block::Wood if normal[1] == 0 => Some(Texture::WoodSide),
+        Block::Wood => Some(Texture::WoodEnd),
+        Block::Leaves => Some(Texture::Leaves),
     }
 }
 

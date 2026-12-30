@@ -6,6 +6,7 @@ mod renderer;
 mod save;
 mod terrain;
 mod textures;
+mod trees;
 mod chunk; 
 mod world;
 
@@ -119,6 +120,8 @@ impl ApplicationHandler for App {
                         KeyCode::Digit1 => select_block(state, Block::Stone),
                         KeyCode::Digit2 => select_block(state, Block::Dirt),
                         KeyCode::Digit3 => select_block(state, Block::Grass),
+                        KeyCode::Digit4 => select_block(state, Block::Wood),
+                        KeyCode::Digit5 => select_block(state, Block::Leaves),
                         _ => {}
                     }
                     state.keys_down.insert(code);
