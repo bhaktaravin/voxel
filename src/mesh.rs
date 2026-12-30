@@ -2,6 +2,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::{
     chunk::{Block, Chunk, DEPTH, HEIGHT, WIDTH},
+    textures::Texture,
     world::{ChunkPos, World},
 };
 
@@ -10,13 +11,15 @@ use crate::{
 pub struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
-    /// Block tint multiplied by the face's brightness.
-    pub color: [f32; 3],
+    /// Which `Texture` to use.
+    pub texture: u32,
+    /// The face's brightness.
+    pub shade: f32,
 }
 
 impl Vertex {
-    const ATTRIBS: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3];
+    const ATTRIBS: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint32, 3 => Float32];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
@@ -49,13 +52,17 @@ const FACES: [Face; 6] = [
 
 const FACE_UVS: [[f32; 2]; 4] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
 
-/// Linear RGB tint for a block, or `None` if it is invisible.
-fn block_color(block: Block) -> Option<[f32; 3]> {
+/// The texture on the side of a block facing `normal`, or `None` if the block is invisible.
+fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
     match block {
         Block::Air => None,
-        Block::Stone => Some([0.21, 0.21, 0.21]),
-        Block::Dirt => Some([0.24, 0.12, 0.06]),
-        Block::Grass => Some([0.10, 0.40, 0.05]),
+        Block::Stone => Some(Texture::Stone),
+        Block::Dirt => Some(Texture::Dirt),
+        Block::Grass => Some(match normal[1] {
+            1 => Texture::GrassTop,
+            -1 => Texture::Dirt,
+            _ => Texture::GrassSide,
+        }),
     }
 }
 
@@ -69,8 +76,9 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
     for y in 0..HEIGHT {
         for z in 0..DEPTH {
             for x in 0..WIDTH {
-                let Some(color) = block_color(chunk.get(x, y, z)) else { continue };
+                let block = chunk.get(x, y, z);
                 for face in &FACES {
+                    let Some(texture) = face_texture(block, face.normal) else { break };
                     let [nx, ny, nz] = face.normal;
                     let (nx, ny, nz) = (x as i32 + nx, y as i32 + ny, z as i32 + nz);
                     // Only border blocks need the slower lookup through the world.
@@ -89,7 +97,8 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                                 (origin_z + z as i32) as f32 + corner_z,
                             ],
                             uv,
-                            color: color.map(|c| c * face.shade),
+                            texture: texture as u32,
+                            shade: face.shade,
                         });
                     }
                     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -98,25 +107,6 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
         }
     }
     (vertices, indices)
-}
-
-/// A 16x16 procedural grey noise texture (tinted per block by `Vertex::color`) so we don't need any image files yet.
-/// Swap this for a real texture atlas (the `image` crate) later.
-pub fn block_texture() -> (u32, u32, Vec<u8>) {
-    const SIZE: u32 = 16;
-    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            // cheap integer hash -> per-pixel noise
-            let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
-            h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-            let n = (h & 0xff) as f32 / 255.0;
-            let v = 0.75 + 0.25 * n;
-            let grey = (255.0 * v) as u8;
-            pixels.extend_from_slice(&[grey, grey, grey, 255]);
-        }
-    }
-    (SIZE, SIZE, pixels)
 }
 
 #[cfg(test)]
@@ -140,6 +130,26 @@ mod tests {
         assert_eq!(face_count(&chunk), 10);
         chunk.set(0, 0, 0, Block::Grass); // chunk borders are drawn
         assert_eq!(face_count(&chunk), 16);
+    }
+
+    #[test]
+    fn grass_has_a_different_texture_on_each_kind_of_side() {
+        let mut chunk = Chunk::new();
+        chunk.set(5, 5, 5, Block::Grass);
+        let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk);
+        for quad in vertices.chunks(4) {
+            let all_at = |y: f32| quad.iter().all(|v| v.position[1] == y);
+            let expected = if all_at(6.0) {
+                Texture::GrassTop
+            } else if all_at(5.0) {
+                Texture::Dirt
+            } else {
+                // The top row of the image (v = 0) must be at the top of the block.
+                assert!(quad.iter().all(|v| (v.uv[1] == 0.0) == (v.position[1] == 6.0)));
+                Texture::GrassSide
+            };
+            assert!(quad.iter().all(|v| v.texture == expected as u32));
+        }
     }
 
     #[test]

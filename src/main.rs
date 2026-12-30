@@ -5,6 +5,7 @@ mod loader;
 mod renderer;
 mod save;
 mod terrain;
+mod textures;
 mod chunk; 
 mod world;
 

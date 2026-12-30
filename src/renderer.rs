@@ -6,7 +6,8 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::{
     camera::Camera,
-    mesh::{self, Vertex},
+    mesh::Vertex,
+    textures,
     world::ChunkPos,
 };
 
@@ -115,11 +116,14 @@ impl Renderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: camera_buffer.as_entire_binding() }],
         });
 
-        // --- Block texture (group 1) ---
-        let (tw, th, pixels) = mesh::block_texture();
-        let tex_size = wgpu::Extent3d { width: tw, height: th, depth_or_array_layers: 1 };
+        // --- Block textures, one per array layer (group 1) ---
+        let tex_size = wgpu::Extent3d {
+            width: textures::SIZE,
+            height: textures::SIZE,
+            depth_or_array_layers: textures::ALL.len() as u32,
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("block texture"),
+            label: Some("block textures"),
             size: tex_size,
             mip_level_count: 1,
             sample_count: 1,
@@ -136,11 +140,18 @@ impl Renderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * tw), rows_per_image: Some(th) },
+            &textures::pixels(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * textures::SIZE),
+                rows_per_image: Some(textures::SIZE),
+            },
             tex_size,
         );
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         // Nearest filtering = crisp pixel-art look instead of blurry.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Nearest,
@@ -155,7 +166,7 @@ impl Renderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,

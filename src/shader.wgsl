@@ -8,21 +8,23 @@ struct Camera {
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
-// Block texture + sampler (group 1).
-@group(1) @binding(0) var block_tex: texture_2d<f32>;
+// Block textures (one per layer) + sampler (group 1).
+@group(1) @binding(0) var block_tex: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) color: vec3<f32>, // block tint * per-face brightness
+    @location(2) texture: u32,
+    @location(3) shade: f32, // per-face brightness so the faces are distinguishable without lighting
 };
 
 struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) color: vec3<f32>,
-    @location(2) world_pos: vec3<f32>,
+    @location(1) @interpolate(flat) texture: u32,
+    @location(2) shade: f32,
+    @location(3) world_pos: vec3<f32>,
 };
 
 @vertex
@@ -30,17 +32,18 @@ fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
     out.clip_pos = camera.view_proj * vec4<f32>(in.position, 1.0);
     out.uv = in.uv;
-    out.color = in.color;
+    out.texture = in.texture;
+    out.shade = in.shade;
     out.world_pos = in.position;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(block_tex, block_sampler, in.uv);
+    let texel = textureSample(block_tex, block_sampler, in.uv, in.texture);
     // Horizontal distance only: chunks load in a circle around you, and the ground should stay
     // clear when you look down from high up.
     let distance = length(in.world_pos.xz - camera.eye.xz);
     let fog = smoothstep(camera.fog_start, camera.fog_end, distance);
-    return vec4<f32>(mix(texel.rgb * in.color, camera.fog_color, fog), 1.0);
+    return vec4<f32>(mix(texel.rgb * in.shade, camera.fog_color, fog), 1.0);
 }
