@@ -1,0 +1,114 @@
+# voxel
+
+A small block-building game written from scratch in Rust, with an endless world,
+explosions, and a key that rewinds time.
+
+![A house is blown up, then time runs backwards and it reassembles itself](docs/rewind.webp)
+
+## Features
+
+- **Time travel.** Hold R and everything you have built or destroyed plays backwards,
+  all the way to your first block. Debris flies back into place, explosions are heard in
+  reverse and the sun moves backwards. Hold T to go forward again.
+- **Explosions** with flying debris, light and a shockwave that throws you back.
+- **An endless world** of plains, forests and mountains, generated from a seed as you
+  explore.
+- **Day and night**, with sunsets, stars and a moon.
+- **Walking and flying**, with gravity and collision.
+- **Automatic saving** of every change, including your place in the timeline.
+
+There are no image or sound files: every texture and sound is computed in code.
+
+| Day | Sunset | Night |
+|---|---|---|
+| ![Hills and trees by day](docs/day.jpg) | ![An orange sunset behind trees](docs/sunset.jpg) | ![The moon and stars](docs/night.jpg) |
+
+## Running it
+
+You need a recent stable [Rust](https://rustup.rs) toolchain and a graphics card that
+[wgpu](https://wgpu.rs) supports.
+
+```sh
+cargo run --release
+```
+
+The game is developed and tested on Linux. Sound needs PipeWire or PulseAudio and is only
+implemented for Linux. Other systems have not been tried.
+
+## Controls
+
+Click the window to capture the mouse, and press Esc to release it.
+
+| Input | Action |
+|---|---|
+| Mouse | Look around |
+| W A S D | Move |
+| Space | Jump, or go up while flying |
+| Left Shift | Go down while flying |
+| Left Ctrl | Move faster |
+| F | Switch between walking and flying |
+| Left click | Break a block |
+| Right click | Place the selected block |
+| 1 – 5 | Select stone, dirt, grass, wood or leaves |
+| E | Set off an explosion where you are looking |
+| R (hold) | Rewind time |
+| T (hold) | Go forward in time again |
+| N (hold) | Make the day pass faster |
+
+If you change something after rewinding, that starts a new timeline and the old future is
+gone.
+
+## Your world
+
+Changes are saved as you make them to `~/.local/share/voxel/seed-<seed>.txt`, or under
+`$XDG_DATA_HOME` if that is set. It is a plain text file with one change per line. Delete it
+to start over with an untouched world.
+
+Only your changes are stored, not the land itself. After changing the terrain or tree
+settings, existing buildings may end up buried or floating.
+
+## Settings
+
+There is no settings menu. These are constants at the top of the source files:
+
+| Setting | Where |
+|---|---|
+| World seed (`SEED`), view distance (`VIEW_DISTANCE`), reach | `src/main.rs` |
+| Walking and flying speed, gravity, jump strength | `src/player.rs` |
+| Height of plains and mountains | `src/terrain.rs` |
+| How many trees there are | `src/trees.rs` |
+| Size of explosions | `src/explosion.rs` |
+| Length of a day | `src/daylight.rs` |
+| Sound volume | `src/sound.rs` |
+
+## How it works
+
+| File | What it does |
+|---|---|
+| `main.rs` | Window, input, and what happens each frame |
+| `world.rs`, `chunk.rs` | Stores blocks in chunks of 16 × 256 × 16, and finds the block you point at |
+| `terrain.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
+| `loader.rs` | Loads chunks around you, nearest first, a little each frame |
+| `mesh.rs` | Turns chunks into triangles, leaving out faces nobody can see |
+| `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
+| `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
+| `player.rs` | Movement and collision |
+| `history.rs`, `save.rs` | The timeline of changes, and storing it |
+| `explosion.rs`, `debris.rs`, `sound.rs` | Things that go boom |
+
+Time travel works because the world is always the generated land plus an ordered list of
+changes. Going back undoes the last change on the list. A piece of debris is positioned by
+its age alone and sounds are plain arrays of samples, so both can simply run backwards.
+
+Run the tests with `cargo test`.
+
+## Known limits
+
+- Movement becomes unreliable roughly 16,000 blocks from the start, because positions are
+  stored as 32-bit floats.
+- Your position, the selected block and the time of day are not saved.
+- Leaves stay in the air when their tree is cut down.
+
+## Licence
+
+[MIT](LICENSE)
