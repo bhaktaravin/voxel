@@ -52,6 +52,23 @@ impl Player {
         (min + EPSILON).cmplt(block + 1.0).all() && (max - EPSILON).cmpgt(block).all()
     }
 
+    /// If blocks have appeared where the body is, lifts it to the first free spot above.
+    pub fn escape_blocks(&mut self, world: &World) {
+        while self.is_inside_blocks(world) {
+            self.feet.y = (self.feet.y + EPSILON).floor() + 1.0;
+            self.fall_velocity = 0.0;
+        }
+    }
+
+    fn is_inside_blocks(&self, world: &World) -> bool {
+        let (min, max) = self.bounds();
+        let first = (min + EPSILON).floor().as_ivec3();
+        let last = (max - EPSILON).floor().as_ivec3();
+        (first.x..=last.x).any(|x| {
+            (first.y..=last.y).any(|y| (first.z..=last.z).any(|z| world.get(x, y, z) != Block::Air))
+        })
+    }
+
     /// WASD moves horizontally relative to `yaw`. Space jumps; when flying, Space/Shift move
     /// straight up/down. Ctrl sprints.
     pub fn update(&mut self, world: &World, keys: &HashSet<KeyCode>, yaw: f32, dt: f32) {
@@ -238,6 +255,20 @@ mod tests {
         assert_eq!(player.feet.y, 20.0);
         run(&mut player, &world, &[KeyCode::ShiftLeft, KeyCode::ControlLeft], 0.1, 2.0);
         assert_near(player.feet.y, 10.0);
+    }
+
+    #[test]
+    fn escapes_upwards_when_buried() {
+        let mut world = floor();
+        let mut player = Player::new(Vec3::new(0.5, 10.0, 0.5));
+        player.escape_blocks(&world);
+        assert_eq!(player.feet.y, 10.0); // standing on the floor is fine
+        // Buried, with a gap too low to stand in at y = 13.
+        for y in [10, 11, 12, 14] {
+            world.set(IVec3::new(0, y, 0), Block::Dirt);
+        }
+        player.escape_blocks(&world);
+        assert_eq!(player.feet.y, 15.0);
     }
 
     #[test]

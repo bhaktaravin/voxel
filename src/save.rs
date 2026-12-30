@@ -1,8 +1,9 @@
 //! Remembers the player's edits between runs. The terrain itself isn't stored, since the seed
 //! recreates it.
 //!
-//! The file has one `x y z block` line per edit, oldest first. New edits are only ever added
-//! to the end, so a crash can't damage earlier ones.
+//! The file has one line per event, oldest first: `x y z block` for an edit, or `undo` or
+//! `redo` for a step through time. Lines are only ever added to the end, so a crash can't
+//! damage earlier ones.
 
 use std::{
     env,
@@ -13,16 +14,16 @@ use std::{
 
 use glam::IVec3;
 
-use crate::chunk::Block;
+use crate::{chunk::Block, history::Event};
 
 pub struct Save {
     file: File,
 }
 
 impl Save {
-    /// Opens a save, creating it if needed, and returns the edits in it in the order they
-    /// were made. Lines that make no sense are skipped but stay in the file.
-    pub fn open(path: &Path) -> io::Result<(Self, Vec<(IVec3, Block)>)> {
+    /// Opens a save, creating it if needed, and returns the events in it in the order they
+    /// happened. Lines that make no sense are skipped but stay in the file.
+    pub fn open(path: &Path) -> io::Result<(Self, Vec<Event>)> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -33,18 +34,22 @@ impl Save {
             file.write_all(b"\n")?; // cut off mid-line: keep the next edit separate
         }
 
-        let mut edits = Vec::new();
+        let mut events = Vec::new();
         for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
-            match parse_edit(line) {
-                Some(edit) => edits.push(edit),
-                None => log::warn!("{}:{}: skipping unreadable edit {line:?}", path.display(), i + 1),
+            match parse_event(line) {
+                Some(event) => events.push(event),
+                None => log::warn!("{}:{}: skipping unreadable line {line:?}", path.display(), i + 1),
             }
         }
-        Ok((Self { file }, edits))
+        Ok((Self { file }, events))
     }
 
-    pub fn record(&mut self, pos: IVec3, block: Block) -> io::Result<()> {
-        let line = format!("{} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block));
+    pub fn record(&mut self, event: Event) -> io::Result<()> {
+        let line = match event {
+            Event::Edit(pos, block) => format!("{} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block)),
+            Event::Undo => "undo\n".to_string(),
+            Event::Redo => "redo\n".to_string(),
+        };
         self.file.write_all(line.as_bytes())
     }
 }
@@ -59,12 +64,17 @@ pub fn path_for_seed(seed: u32) -> PathBuf {
     folder.join(format!("seed-{seed}.txt"))
 }
 
-fn parse_edit(line: &str) -> Option<(IVec3, Block)> {
+fn parse_event(line: &str) -> Option<Event> {
+    match line.trim() {
+        "undo" => return Some(Event::Undo),
+        "redo" => return Some(Event::Redo),
+        _ => {}
+    }
     let mut words = line.split_whitespace();
     let mut number = || words.next()?.parse().ok();
     let pos = IVec3::new(number()?, number()?, number()?);
     let block = block_from_name(words.next()?)?;
-    words.next().is_none().then_some((pos, block))
+    words.next().is_none().then_some(Event::Edit(pos, block))
 }
 
 // These names are in people's save files, so don't change them. A new block needs a line in
@@ -121,24 +131,26 @@ mod tests {
     }
 
     #[test]
-    fn edits_survive_reopening() {
+    fn events_survive_reopening() {
         let folder = TempFolder::new("reopen");
         let path = folder.0.join("new/folder/save.txt");
-        let edits = [
-            (IVec3::new(1, 2, 3), Block::Stone),
-            (IVec3::new(-40, 255, -1), Block::Dirt),
-            (IVec3::new(0, 0, 0), Block::Grass),
-            (IVec3::new(1, 2, 3), Block::Air),
+        let events = [
+            Event::Edit(IVec3::new(1, 2, 3), Block::Stone),
+            Event::Edit(IVec3::new(-40, 255, -1), Block::Dirt),
+            Event::Undo,
+            Event::Redo,
+            Event::Edit(IVec3::new(0, 0, 0), Block::Grass),
+            Event::Edit(IVec3::new(1, 2, 3), Block::Air),
         ];
         // Two sessions, to check that the second one adds to the first.
-        for (i, session) in edits.chunks(2).enumerate() {
+        for (i, session) in events.chunks(3).enumerate() {
             let (mut save, loaded) = Save::open(&path).unwrap();
-            assert_eq!(loaded, edits[..i * 2]);
-            for (pos, block) in session {
-                save.record(*pos, *block).unwrap();
+            assert_eq!(loaded, events[..i * 3]);
+            for event in session {
+                save.record(*event).unwrap();
             }
         }
-        assert_eq!(Save::open(&path).unwrap().1, edits);
+        assert_eq!(Save::open(&path).unwrap().1, events);
     }
 
     #[test]
@@ -147,10 +159,12 @@ mod tests {
         let path = folder.0.join("save.txt");
         fs::write(&path, b"1 2 3 stone\n4 5 dirt\n\xff\xfe\n7 8 9 cheese\n1 1 1 dirt extra\n6 6 6 grass\n4 5 6 sto").unwrap();
         let (mut save, loaded) = Save::open(&path).unwrap();
-        let expected = [(IVec3::new(1, 2, 3), Block::Stone), (IVec3::splat(6), Block::Grass)];
+        let expected =
+            [Event::Edit(IVec3::new(1, 2, 3), Block::Stone), Event::Edit(IVec3::splat(6), Block::Grass)];
         assert_eq!(loaded, expected);
         // The half-written last line must not swallow the next edit.
-        save.record(IVec3::splat(7), Block::Dirt).unwrap();
-        assert_eq!(Save::open(&path).unwrap().1.last(), Some(&(IVec3::splat(7), Block::Dirt)));
+        let next = Event::Edit(IVec3::splat(7), Block::Dirt);
+        save.record(next).unwrap();
+        assert_eq!(Save::open(&path).unwrap().1.last(), Some(&next));
     }
 }

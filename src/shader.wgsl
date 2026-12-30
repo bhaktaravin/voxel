@@ -5,6 +5,7 @@ struct Camera {
     fog_start: f32, // distances in blocks
     fog_color: vec3<f32>,
     fog_end: f32,
+    greyness: f32, // 0 = full colour, 1 = black and white
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -45,5 +46,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // clear when you look down from high up.
     let distance = length(in.world_pos.xz - camera.eye.xz);
     let fog = smoothstep(camera.fog_start, camera.fog_end, distance);
-    return vec4<f32>(mix(texel.rgb * in.shade, camera.fog_color, fog), 1.0);
+    let color = texel.rgb * in.shade;
+    let grey = vec3<f32>(dot(color, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    // fog_color has already lost its colour on the way here.
+    return vec4<f32>(mix(mix(color, grey, camera.greyness), camera.fog_color, fog), 1.0);
 }

@@ -21,7 +21,7 @@ const SKY_COLOR: [f32; 3] = [0.47, 0.65, 1.0];
 const FOG_START: f32 = 0.6;
 
 /// Matches `Camera` in shader.wgsl. Each `vec3` there is padded to 16 bytes, which the
-/// single number after it fills up.
+/// single number after it fills up, and so is the whole struct.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
@@ -30,6 +30,8 @@ struct CameraUniform {
     fog_start: f32,
     fog_color: [f32; 3],
     fog_end: f32,
+    greyness: f32,
+    padding: [f32; 3],
 }
 
 /// One chunk's mesh on the GPU.
@@ -376,14 +378,19 @@ impl Renderer {
     }
 
     /// Nothing beyond `fog_end` blocks from the camera can be seen. `selected` is the hotbar
-    /// slot to highlight.
-    pub fn render(&mut self, camera: &Camera, fog_end: f32, selected: usize) {
+    /// slot to highlight. `greyness` drains the colour from the world, from 0 to 1.
+    pub fn render(&mut self, camera: &Camera, fog_end: f32, selected: usize, greyness: f32) {
+        let [r, g, b] = SKY_COLOR;
+        let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let sky = SKY_COLOR.map(|channel| channel + (grey - channel) * greyness);
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
             eye: camera.position.to_array(),
             fog_start: fog_end * FOG_START,
-            fog_color: SKY_COLOR,
+            fog_color: sky,
             fog_end,
+            greyness,
+            padding: [0.0; 3],
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let hotbar = hotbar::vertices(selected, (self.config.width, self.config.height));
@@ -412,9 +419,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: SKY_COLOR[0] as f64,
-                            g: SKY_COLOR[1] as f64,
-                            b: SKY_COLOR[2] as f64,
+                            r: sky[0] as f64,
+                            g: sky[1] as f64,
+                            b: sky[2] as f64,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,

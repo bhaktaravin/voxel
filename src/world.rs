@@ -64,6 +64,15 @@ impl World {
         true
     }
 
+    /// The block that was generated at a position, before any edits. Slow: it generates the
+    /// whole chunk to find out.
+    pub fn original(&self, pos: IVec3) -> Block {
+        let (x, z) = local(pos);
+        Chunk::generate(&self.terrain, chunk_at(pos.x, pos.z))
+            .try_get(x as i32, pos.y, z as i32)
+            .unwrap_or(Block::Air)
+    }
+
     pub fn unload_except(&mut self, keep: impl Fn(&ChunkPos) -> bool) {
         self.chunks.retain(|pos, _| keep(pos));
     }
@@ -94,16 +103,17 @@ impl World {
     }
 
     /// Changes a block and returns the chunks whose mesh is now out of date: the block's own,
-    /// plus any neighbour it touches. Outside the loaded chunks this does nothing.
+    /// plus any neighbour it touches. In a chunk that isn't loaded, the change
+    /// shows up once it is. Above and below the world this does nothing.
     pub fn set(&mut self, pos: IVec3, block: Block) -> Vec<ChunkPos> {
         let (cx, cz) = chunk_at(pos.x, pos.z);
         let (x, z) = local(pos);
         if !is_valid_height(pos.y) {
             return Vec::new();
         }
+        self.remember_edit(pos, block);
         let Some(chunk) = self.chunks.get_mut(&(cx, cz)) else { return Vec::new() };
         chunk.set(x, pos.y as usize, z, block);
-        self.remember_edit(pos, block);
 
         let mut dirty = vec![(cx, cz)];
         if x == 0 { dirty.push((cx - 1, cz)); }
@@ -156,7 +166,7 @@ impl World {
     }
 }
 
-fn is_valid_height(y: i32) -> bool {
+pub fn is_valid_height(y: i32) -> bool {
     (0..HEIGHT as i32).contains(&y)
 }
 

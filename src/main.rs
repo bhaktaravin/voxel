@@ -1,6 +1,7 @@
 mod camera;
 mod mesh;
 mod player;
+mod history;
 mod hotbar;
 mod loader;
 mod renderer;
@@ -17,11 +18,12 @@ use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
 use camera::Camera;
 use chunk::Block;
 use glam::{IVec3, Vec3};
+use history::{Event, History};
 use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::Renderer;
 use save::Save;
-use world::{ChunkPos, World, chunk_at};
+use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
@@ -42,6 +44,12 @@ const SEED: u32 = 1;
 /// How far away blocks can be broken and placed.
 const REACH: f32 = 8.0;
 
+/// The most edits per second to undo or redo while a time travel key is held.
+const MAX_TRAVEL_SPEED: f32 = 60.0;
+
+/// Seconds for the world to lose its colour when time travel starts.
+const GREY_FADE: f32 = 0.25;
+
 /// Falling below this height (by digging through the bottom of the world) puts you back at the start.
 const VOID_Y: f32 = -30.0;
 
@@ -55,6 +63,12 @@ struct State {
     loader: ChunkLoader,
     /// `None` if the save file couldn't be opened.
     save: Option<Save>,
+    history: History,
+    /// Seconds spent in the current stretch of time travel.
+    travel_time: f32,
+    /// Edits due to be undone or redone, counting fractions.
+    pending_edits: f32,
+    greyness: f32,
     /// The hotbar slot whose block the right mouse button places.
     selected: usize,
     keys_down: HashSet<KeyCode>,
@@ -81,8 +95,8 @@ impl ApplicationHandler for App {
         let renderer =
             pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
 
-        let (save, edits) = open_save();
-        let mut world = World::new(SEED, edits);
+        let (save, history) = open_save();
+        let mut world = World::new(SEED, history.past().to_vec());
         let player = Player::new(spawn_point(&mut world));
         let camera = Camera::new(player.eye(), renderer.aspect());
         self.state = Some(State {
@@ -93,6 +107,10 @@ impl ApplicationHandler for App {
             world,
             loader: ChunkLoader::new(VIEW_DISTANCE),
             save,
+            history,
+            travel_time: 0.0,
+            pending_edits: 1.0,
+            greyness: 0.0,
             selected: 0,
             keys_down: HashSet::new(),
             mouse_grabbed: false,
@@ -151,9 +169,10 @@ impl ApplicationHandler for App {
                 if state.player.feet.y < VOID_Y {
                     state.player = Player::new(spawn_point(&mut state.world));
                 }
+                travel_in_time(state, dt);
                 load_chunks(state);
                 state.camera.position = state.player.eye();
-                state.renderer.render(&state.camera, state.loader.loaded_radius(), state.selected);
+                state.renderer.render(&state.camera, state.loader.loaded_radius(), state.selected, state.greyness);
             }
             _ => {}
         }
@@ -177,17 +196,18 @@ impl ApplicationHandler for App {
     }
 }
 
-/// Opens the save file and returns the edits from earlier runs.
-fn open_save() -> (Option<Save>, Vec<(IVec3, Block)>) {
+/// Opens the save file and returns the history of earlier runs.
+fn open_save() -> (Option<Save>, History) {
     let path = save::path_for_seed(SEED);
     match Save::open(&path) {
-        Ok((save, edits)) => {
-            log::info!("Loaded {} edits from {}", edits.len(), path.display());
-            (Some(save), edits)
+        Ok((save, events)) => {
+            let history = History::from_events(&events);
+            log::info!("Loaded {} edits from {}", history.past().len(), path.display());
+            (Some(save), history)
         }
         Err(error) => {
             log::error!("Edits won't be saved, couldn't open {}: {error}", path.display());
-            (None, Vec::new())
+            (None, History::default())
         }
     }
 }
@@ -222,22 +242,70 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
     }
 }
 
+/// Changes a block on behalf of the player.
 fn set_block(state: &mut State, pos: IVec3, block: Block) {
-    let changed = state.world.set(pos, block);
-    if changed.is_empty() {
-        return; // too high or too low
+    if !is_valid_height(pos.y) {
+        return;
     }
-    for chunk in changed {
-        // Any that aren't drawn yet will include the edit once they are.
+    let changed = state.world.set(pos, block);
+    redraw_chunks(state, changed);
+    state.history.edit(pos, block);
+    record(state, Event::Edit(pos, block));
+}
+
+fn redraw_chunks(state: &mut State, chunks: impl IntoIterator<Item = ChunkPos>) {
+    for chunk in chunks {
+        // Any that aren't drawn yet will include the change once they are.
         if state.loader.is_drawn(chunk) {
             upload_chunk(&mut state.renderer, &state.world, chunk);
         }
     }
+}
+
+fn record(state: &mut State, event: Event) {
     if let Some(save) = &mut state.save {
-        if let Err(error) = save.record(pos, block) {
-            log::error!("Couldn't save an edit: {error}");
+        if let Err(error) = save.record(event) {
+            log::error!("Couldn't save: {error}");
         }
     }
+}
+
+/// While R or T is held, plays the player's edits backwards or forwards, faster and faster.
+fn travel_in_time(state: &mut State, dt: f32) {
+    let back = state.keys_down.contains(&KeyCode::KeyR);
+    let forward = state.keys_down.contains(&KeyCode::KeyT);
+    let travelling = match (back, forward) {
+        (true, false) => !state.history.past().is_empty(),
+        (false, true) => state.history.has_future(),
+        _ => false,
+    };
+
+    let fade = if travelling { dt } else { -dt } / GREY_FADE;
+    state.greyness = (state.greyness + fade).clamp(0.0, 1.0);
+    if !travelling {
+        state.travel_time = 0.0;
+        state.pending_edits = 1.0; // so that a short tap moves by one edit
+        return;
+    }
+
+    state.travel_time += dt;
+    state.pending_edits += (8.0 + 20.0 * state.travel_time).min(MAX_TRAVEL_SPEED) * dt;
+    let mut changed = HashSet::new(); // each chunk is redrawn once, however many edits it had
+    while state.pending_edits >= 1.0 {
+        state.pending_edits -= 1.0;
+        let step = if back {
+            state.history.undo().map(|(pos, block)| {
+                (pos, block.unwrap_or_else(|| state.world.original(pos)), Event::Undo)
+            })
+        } else {
+            state.history.redo().map(|(pos, block)| (pos, block, Event::Redo))
+        };
+        let Some((pos, block, event)) = step else { break };
+        changed.extend(state.world.set(pos, block));
+        record(state, event);
+    }
+    redraw_chunks(state, changed);
+    state.player.escape_blocks(&state.world);
 }
 
 fn break_block(state: &mut State) {
