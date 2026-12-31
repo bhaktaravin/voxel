@@ -53,7 +53,8 @@ implemented for Linux. Other systems have not been tried.
 
 ## Controls
 
-Click the window to capture the mouse, and press Esc to release it.
+Click the window to capture the mouse. Esc pauses the game and opens a menu with the settings
+and this list. Switching to another window does the same.
 
 | Input | Action |
 |---|---|
@@ -72,6 +73,7 @@ Click the window to capture the mouse, and press Esc to release it.
 | T (hold) | Go forward in time again |
 | B (hold) | Open a time bubble: rewind only the area you are looking at |
 | N (hold) | Make the day pass faster |
+| Esc | Pause and open the menu, or go back to the game |
 
 If you change something after rewinding, that starts a new timeline and the old future is
 gone. Using a time bubble counts as a change too, so R can rewind it.
@@ -89,11 +91,12 @@ or tree settings, existing buildings may end up buried or floating.
 
 ## Settings
 
-There is no settings menu. These are constants at the top of the source files:
+Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept in
+`settings.txt` next to your world. The rest are constants at the top of the source files:
 
 | Setting | Where |
 |---|---|
-| World seed (`SEED`), view distance (`VIEW_DISTANCE`), reach | `src/main.rs` |
+| World seed (`SEED`), reach | `src/main.rs` |
 | Walking and flying speed, gravity, jump strength | `src/player.rs` |
 | How many sheep there are | `src/sheep.rs` |
 | Height of plains, mountains and water | `src/terrain.rs` |
@@ -102,7 +105,6 @@ There is no settings menu. These are constants at the top of the source files:
 | How many trees there are | `src/trees.rs` |
 | Size of explosions | `src/explosion.rs` |
 | Length of a day | `src/daylight.rs` |
-| Sound volume | `src/sound.rs` |
 
 ## How it works
 
@@ -118,6 +120,8 @@ There is no settings menu. These are constants at the top of the source files:
 | `blocklight.rs` | Spreads the light of torches and crystals from block to block |
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
+| `ui.rs`, `font.rs`, `menu.rs` | Drawing flat shapes and text, and the menu |
+| `settings.rs` | Stores what you choose in the menu |
 | `player.rs` | Movement and collision |
 | `sheep.rs` | What sheep do, and their way back in time |
 | `inventory.rs` | Counts the blocks you have |

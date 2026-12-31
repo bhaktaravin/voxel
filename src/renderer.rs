@@ -8,9 +8,10 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 use crate::{
     camera::Camera,
     daylight::{GLOW, Sky},
-    hotbar::{self, HotbarVertex},
+    hotbar,
     mesh::{ChunkMesh, Mesh, Vertex},
     textures,
+    ui::UiVertex,
     world::ChunkPos,
 };
 
@@ -68,6 +69,8 @@ pub struct View<'a> {
     pub water_time: f32,
     /// Whether the player's eyes are under water.
     pub under_water: bool,
+    /// The menu, which takes the place of the hotbar and crosshair. Empty while playing.
+    pub menu: &'a [UiVertex],
 }
 
 /// One mesh on the GPU.
@@ -88,7 +91,7 @@ pub struct Renderer {
     water_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     crosshair_pipeline: wgpu::RenderPipeline,
-    hotbar_pipeline: wgpu::RenderPipeline,
+    ui_pipeline: wgpu::RenderPipeline,
     hotbar_vertices: wgpu::Buffer,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
@@ -372,24 +375,24 @@ impl Renderer {
             cache: None,
         });
 
-        // --- Hotbar pipeline ---
-        let hotbar_shader = device.create_shader_module(wgpu::include_wgsl!("hotbar.wgsl"));
-        let hotbar_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hotbar pipeline layout"),
+        // --- Hotbar and menu pipeline ---
+        let ui_shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
+        let ui_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ui pipeline layout"),
             bind_group_layouts: &[Some(&texture_layout)],
             immediate_size: 0,
         });
-        let hotbar_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hotbar pipeline"),
-            layout: Some(&hotbar_layout),
+        let ui_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui pipeline"),
+            layout: Some(&ui_layout),
             vertex: wgpu::VertexState {
-                module: &hotbar_shader,
+                module: &ui_shader,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(HotbarVertex::layout())],
+                buffers: &[Some(UiVertex::layout())],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &hotbar_shader,
+                module: &ui_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: config.format,
@@ -406,7 +409,7 @@ impl Renderer {
         });
         let hotbar_vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hotbar vertices"),
-            size: (hotbar::MAX_VERTEX_COUNT * std::mem::size_of::<HotbarVertex>()) as u64,
+            size: (hotbar::MAX_VERTEX_COUNT * std::mem::size_of::<UiVertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -421,7 +424,7 @@ impl Renderer {
             water_pipeline,
             sky_pipeline,
             crosshair_pipeline,
-            hotbar_pipeline,
+            ui_pipeline,
             hotbar_vertices,
             camera_buffer,
             camera_bind_group,
@@ -481,12 +484,17 @@ impl Renderer {
         self.depth_view = create_depth_view(&self.device, &self.config);
     }
 
+    /// The size of the window in pixels.
+    pub fn screen(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
     pub fn aspect(&self) -> f32 {
         self.config.width as f32 / self.config.height as f32
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight, counts, water_time, under_water } =
+        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight, counts, water_time, under_water, menu } =
             *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
@@ -512,8 +520,15 @@ impl Renderer {
             padding: [0.0; 2],
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
-        let hotbar = hotbar::vertices(selected, counts, (self.config.width, self.config.height));
+        let hotbar = hotbar::vertices(selected, counts, self.screen());
         self.queue.write_buffer(&self.hotbar_vertices, 0, bytemuck::cast_slice(&hotbar));
+        let menu_vertices = (!menu.is_empty()).then(|| {
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("menu vertices"),
+                contents: bytemuck::cast_slice(menu),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -575,17 +590,22 @@ impl Renderer {
                 draw(&mut pass, mesh);
             }
 
-            pass.set_pipeline(&self.hotbar_pipeline);
+            pass.set_pipeline(&self.ui_pipeline);
             pass.set_bind_group(0, &self.texture_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.hotbar_vertices.slice(..));
-            pass.draw(0..hotbar.len() as u32, 0..1);
+            if let Some(vertices) = &menu_vertices {
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.draw(0..menu.len() as u32, 0..1);
+            } else {
+                pass.set_vertex_buffer(0, self.hotbar_vertices.slice(..));
+                pass.draw(0..hotbar.len() as u32, 0..1);
+            }
 
             // Last, because it changes the scissor rect.
             // Crosshair: a horizontal bar, then the vertical one in two halves so that the
             // middle isn't inverted twice.
             const ARM: u32 = 9;
             let (cx, cy) = (self.config.width / 2, self.config.height / 2);
-            if cx > ARM && cy > ARM {
+            if menu.is_empty() && cx > ARM && cy > ARM {
                 pass.set_pipeline(&self.crosshair_pipeline);
                 for (x, y, w, h) in [
                     (cx - ARM, cy - 1, 2 * ARM, 2),
@@ -628,7 +648,7 @@ mod tests {
             ("shader", concat!(include_str!("common.wgsl"), include_str!("shader.wgsl"))),
             ("sky", concat!(include_str!("common.wgsl"), include_str!("sky.wgsl"))),
             ("crosshair", include_str!("crosshair.wgsl")),
-            ("hotbar", include_str!("hotbar.wgsl")),
+            ("ui", include_str!("ui.wgsl")),
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));

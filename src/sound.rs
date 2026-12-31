@@ -15,6 +15,8 @@ const SAMPLE_RATE: u32 = 48_000;
 const VOLUME: f32 = 0.6;
 /// Seconds over which a sound that starts in the middle fades in, to avoid a click.
 const FADE_IN: f32 = 0.02;
+/// Seconds for everything to fall silent when the game is paused.
+const PAUSE_FADE: f32 = 0.02;
 /// Beyond this many sounds at once, new ones are left out.
 const MAX_VOICES: usize = 48;
 
@@ -35,25 +37,38 @@ struct Voice {
     played: u32,
     /// Whether it plays backwards while time runs forwards, because it is in a time bubble.
     reversed: bool,
+    /// Whether it belongs to the menu and is heard while the game is paused.
+    in_menu: bool,
 }
 
 /// Shared with the audio thread.
-#[derive(Default)]
 struct Mixer {
     voices: Vec<Voice>,
     backwards: bool,
+    /// From 0 to 1.
+    volume: f32,
+    paused: bool,
+    /// Goes to 0 when paused and back to 1 after.
+    presence: f32,
 }
 
 impl Mixer {
     /// The next sample for the left and right speaker.
     fn next(&mut self) -> [f32; 2] {
         let backwards = self.backwards;
+        let change = if self.paused { -1.0 } else { 1.0 } / (PAUSE_FADE * SAMPLE_RATE as f32);
+        self.presence = (self.presence + change).clamp(0.0, 1.0);
+        let presence = self.presence;
         let mut sum = [0.0; 2];
         self.voices.retain_mut(|voice| {
+            let presence = if voice.in_menu { 1.0 } else { presence };
+            if presence == 0.0 {
+                return true; // goes on from here later
+            }
             let Some(sample) = voice.samples.get(voice.position) else { return false };
             let fade = (voice.played as f32 / (FADE_IN * SAMPLE_RATE as f32)).min(1.0);
             for (sum, gain) in sum.iter_mut().zip(voice.gains) {
-                *sum += sample * gain * fade;
+                *sum += sample * gain * fade * presence;
             }
             voice.played += 1;
             // Below zero wraps around to a huge number, which is past the end as well.
@@ -61,7 +76,7 @@ impl Mixer {
             true
         });
         // Squashes loud moments instead of cutting them off.
-        sum.map(|side| (side * VOLUME).tanh())
+        sum.map(|side| (side * VOLUME).tanh() * self.volume)
     }
 }
 
@@ -77,7 +92,13 @@ pub struct Sound {
 impl Sound {
     /// Without working speakers the game is just silent.
     pub fn new() -> Self {
-        let mixer = Arc::new(Mutex::new(Mixer::default()));
+        let mixer = Arc::new(Mutex::new(Mixer {
+            voices: Vec::new(),
+            backwards: false,
+            volume: 1.0,
+            paused: false,
+            presence: 1.0,
+        }));
         let output = match open_output(mixer.clone()) {
             Ok(output) => Some(output),
             Err(error) => {
@@ -125,8 +146,37 @@ impl Sound {
         let gains = gains(source, listener);
         let mut mixer = self.mixer.lock().unwrap();
         if mixer.voices.len() < MAX_VOICES {
-            mixer.voices.push(Voice { samples: samples.clone(), position, gains, played: 0, reversed });
+            mixer.voices.push(Voice { samples: samples.clone(), position, gains, played: 0, reversed, in_menu: false });
         }
+    }
+
+    /// `volume` is in percent.
+    pub fn set_volume(&self, volume: i32) {
+        // Squared, because ears hear small differences better in quiet sounds.
+        self.mixer.lock().unwrap().volume = (volume as f32 / 100.0).powi(2);
+    }
+
+    /// Stops all sounds where they are, or lets them go on.
+    pub fn set_paused(&self, paused: bool) {
+        self.mixer.lock().unwrap().paused = paused;
+    }
+
+    /// Something to judge the volume by, which is heard even while paused.
+    pub fn play_sample(&self) {
+        if self._output.is_none() {
+            return;
+        }
+        let mut mixer = self.mixer.lock().unwrap();
+        mixer.voices.retain(|voice| !voice.in_menu); // one at a time
+        let reversed = mixer.backwards; // which makes it play forwards
+        mixer.voices.push(Voice {
+            samples: self.breaking.clone(),
+            position: 0,
+            gains: [0.7; 2],
+            played: 0,
+            reversed,
+            in_menu: true,
+        });
     }
 
     pub fn set_backwards(&self, backwards: bool) {
@@ -258,8 +308,8 @@ mod tests {
     #[test]
     fn reversing_plays_the_same_samples_back_to_the_beginning() {
         let samples: Arc<[f32]> = (0..5000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
-        let voice = Voice { samples, position: 0, gains: [1.0, 0.5], played: 1_000_000, reversed: false };
-        let mut mixer = Mixer { voices: vec![voice], backwards: false };
+        let voice = Voice { samples, position: 0, gains: [1.0, 0.5], played: 1_000_000, reversed: false, in_menu: false };
+        let mut mixer = Mixer { voices: vec![voice], backwards: false, volume: 1.0, paused: false, presence: 1.0 };
         let forwards: Vec<_> = (0..3000).map(|_| mixer.next()).collect();
         mixer.backwards = true;
         mixer.next(); // sample 3000, the turning point
@@ -268,6 +318,33 @@ mod tests {
         assert_eq!(forwards, backwards);
         assert_eq!(mixer.next(), [0.0; 2]);
         assert!(mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn pausing_silences_the_world_but_not_the_menu() {
+        let samples: Arc<[f32]> = vec![0.5; 20_000].into();
+        let voice = |in_menu| Voice {
+            samples: samples.clone(),
+            position: 0,
+            gains: [1.0; 2],
+            played: 1_000_000,
+            reversed: false,
+            in_menu,
+        };
+        let mut mixer =
+            Mixer { voices: vec![voice(false)], backwards: false, volume: 1.0, paused: true, presence: 1.0 };
+        let loud = (0.5 * VOLUME).tanh();
+        let fading: Vec<_> = (0..2000).map(|_| mixer.next()[0]).collect();
+        assert!(fading[0] > loud * 0.9 && fading.is_sorted_by(|a, b| a >= b) && fading[1999] == 0.0);
+        let position = mixer.voices[0].position;
+        mixer.voices.push(voice(true));
+        assert_eq!(mixer.next()[0], loud);
+        mixer.voices.pop();
+        assert_eq!(mixer.voices[0].position, position);
+        mixer.paused = false;
+        let last = (0..2000).map(|_| mixer.next()[0]).last();
+        assert_eq!(last, Some(loud));
+        assert_eq!(mixer.voices[0].position, position + 2000);
     }
 
     #[test]

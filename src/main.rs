@@ -6,26 +6,30 @@ mod player;
 mod daylight;
 mod debris;
 mod explosion;
+mod font;
 mod history;
 mod hotbar;
 mod inventory;
 mod loader;
+mod menu;
 mod ores;
 mod renderer;
 mod skylight;
 mod save;
 mod session;
+mod settings;
 mod sheep;
 mod sound;
 mod terrain;
 mod textures;
 mod trees;
+mod ui;
 mod chunk; 
 mod water;
 mod world;
 
 
-use std::{collections::HashSet, sync::Arc, time::{Duration, Instant}};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::{Duration, Instant}};
 
 use blocklight::light_near;
 use camera::Camera;
@@ -37,10 +41,12 @@ use explosion::Explosion;
 use history::{Event, History, Reversal};
 use inventory::{Change, item};
 use loader::{ChunkLoader, Step};
+use menu::{Action, Menu};
 use player::Player;
 use renderer::{Renderer, View};
 use save::Save;
 use session::Session;
+use settings::Settings;
 use sheep::Flock;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
@@ -52,9 +58,6 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
 };
-
-/// How many chunks you can see in every direction.
-const VIEW_DISTANCE: i32 = 10;
 
 /// Time to spend on loading chunks each frame. Once it is used up, the rest waits.
 const LOADING_BUDGET: Duration = Duration::from_millis(4);
@@ -173,6 +176,13 @@ struct State {
     /// What was last stored, and the seconds since.
     stored_session: Option<Session>,
     session_age: f32,
+    settings: Settings,
+    /// What is in the file.
+    stored_settings: Settings,
+    /// While it is open, the game is paused.
+    menu: Option<Menu>,
+    /// Where the mouse is in the window, in pixels.
+    cursor: (i32, i32),
     keys_down: HashSet<KeyCode>,
     mouse_grabbed: bool,
     last_frame: Instant,
@@ -208,13 +218,14 @@ impl ApplicationHandler for App {
         if let Some(session) = &session {
             camera.turn_to(session.yaw, session.pitch);
         }
+        let settings = Settings::load(&settings_path());
         self.state = Some(State {
             window,
             renderer,
             camera,
             player,
             world,
-            loader: ChunkLoader::new(VIEW_DISTANCE),
+            loader: ChunkLoader::new(settings.view_distance),
             save,
             history,
             explosions: Vec::new(),
@@ -239,10 +250,15 @@ impl ApplicationHandler for App {
             unlimited: session.is_some_and(|session| session.unlimited),
             stored_session: session,
             session_age: 0.0,
+            settings,
+            stored_settings: settings,
+            menu: None,
+            cursor: (0, 0),
             keys_down: HashSet::new(),
             mouse_grabbed: false,
             last_frame: Instant::now(),
         });
+        self.state.iter_mut().for_each(apply_settings);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -258,10 +274,15 @@ impl ApplicationHandler for App {
                 ..
             } => match key_state {
                 ElementState::Pressed => {
-                    if code == KeyCode::Escape {
-                        set_mouse_grab(state, false);
+                    if state.menu.is_some() {
+                        // Holding Esc shouldn't open and close it over and over.
+                        if !(repeat && code == KeyCode::Escape) {
+                            use_menu(state, event_loop, |menu, settings| menu.key_pressed(code, settings));
+                        }
+                        return;
                     }
                     match code {
+                        KeyCode::Escape if !repeat => return open_menu(state),
                         KeyCode::KeyE if !repeat => explode(state),
                         KeyCode::KeyC if !repeat => state.unlimited = !state.unlimited,
                         KeyCode::KeyF if !repeat => state.player.toggle_flying(),
@@ -277,6 +298,26 @@ impl ApplicationHandler for App {
                     state.keys_down.remove(&code);
                 }
             },
+            WindowEvent::CursorMoved { position, .. } => {
+                state.cursor = (position.x as i32, position.y as i32);
+                let (cursor, screen) = (state.cursor, state.renderer.screen());
+                use_menu(state, event_loop, |menu, settings| {
+                    menu.mouse_moved(cursor, screen, settings);
+                    None
+                });
+            }
+            WindowEvent::MouseInput { state: button_state, button, .. } if state.menu.is_some() => {
+                let (cursor, screen) = (state.cursor, state.renderer.screen());
+                if button == MouseButton::Left {
+                    use_menu(state, event_loop, |menu, settings| match button_state {
+                        ElementState::Pressed => menu.mouse_pressed(cursor, screen, settings),
+                        ElementState::Released => {
+                            menu.mouse_released();
+                            None
+                        }
+                    });
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => match button {
                 // The first click only grabs the mouse.
                 MouseButton::Left if !state.mouse_grabbed => set_mouse_grab(state, true),
@@ -286,7 +327,9 @@ impl ApplicationHandler for App {
             },
             WindowEvent::Focused(false) => {
                 state.keys_down.clear();
-                set_mouse_grab(state, false);
+                if state.mouse_grabbed {
+                    open_menu(state);
+                }
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
@@ -294,59 +337,17 @@ impl ApplicationHandler for App {
                 let dt = (now - state.last_frame).as_secs_f32().min(0.1);
                 state.last_frame = now;
 
-                state.player.update(&state.world, &state.keys_down, state.camera.yaw, dt);
-                if state.player.feet.y < VOID_Y {
-                    state.player = Player::new(spawn_point(&mut state.world));
+                // The menu stops the world, but not the loading of it.
+                if state.menu.is_none() {
+                    live(state, dt);
                 }
-                let backwards = travel_in_time(state, dt);
-                update_bubble(state, dt);
-                update_explosions(state, dt);
-                pour_water(state, dt);
-                let edits = state.history.past().len();
-                // Also when nothing can go back any further, or they would start and stop.
-                if state.keys_down.contains(&KeyCode::KeyR) && !state.keys_down.contains(&KeyCode::KeyT) {
-                    state.flock.rewind(dt, edits);
-                } else {
-                    let bubble = state.bubble.is_some().then(|| (state.bubble_shape.0, bubble_radius(state)));
-                    state.flock.live(&state.world, dt, edits, bubble);
-                }
-                state.debris.update(if backwards { -dt } else { dt });
-                state.sound.set_backwards(backwards);
-                let travelling = state.travel_time > 0.0;
-                let sun_speed = match backwards {
-                    true => -FAST_SUN,
-                    false if travelling || state.keys_down.contains(&KeyCode::KeyN) => FAST_SUN,
-                    false => 1.0,
-                };
-                state.water_time += dt
-                    * match backwards {
-                        true => -FAST_WATER,
-                        false if travelling => FAST_WATER,
-                        false => 1.0,
-                    };
-                // Kept within one day, so it stays precise however long the game runs.
-                state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
-                state.session_age += dt;
-                if state.session_age >= SESSION_INTERVAL {
-                    store_session(state);
-                }
-                // `dark` works out the daylight where the sky isn't right above.
-                let light = |pos: Vec3, dark: fn(&World, IVec3) -> f32| {
-                    let block = pos.floor().as_ivec3();
-                    let height = state.world.height(block.x, block.z);
-                    let under_the_sky = height.is_none_or(|height| block.y >= height as i32);
-                    let daylight = if under_the_sky { 1.0 } else { dark(&state.world, block) };
-                    (daylight, light_near(&state.world, block))
-                };
-                let mut moving = state.debris.mesh(|pos| light(pos, |_, _| 0.3)); // there can be a lot of it
-                state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
-                state.renderer.set_moving_mesh(&moving);
-                state.flash.1 = (state.flash.1 - dt).max(0.0);
                 load_chunks(state);
                 state.camera.position = state.player.eye();
                 let daylight = daylight_at(&state.world, state.camera.position.floor().as_ivec3());
                 state.eye_daylight += (daylight - state.eye_daylight) * (1.0 - (-4.0 * dt).exp());
+                let menu = state.menu.as_ref().map(|menu| menu.vertices(&state.settings, state.renderer.screen()));
                 state.renderer.render(&View {
+                    menu: menu.as_deref().unwrap_or_default(),
                     camera: &state.camera,
                     sky: Sky::at(state.time_of_day),
                     fog_end: state.loader.loaded_radius(),
@@ -379,6 +380,7 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         if let Some(state) = self.state.as_mut() {
             store_session(state);
+            store_settings(state);
         }
     }
 
@@ -388,6 +390,118 @@ impl ApplicationHandler for App {
             state.window.request_redraw();
         }
     }
+}
+
+/// Everything that happens in the world in one frame, except drawing it.
+fn live(state: &mut State, dt: f32) {
+    state.player.update(&state.world, &state.keys_down, state.camera.yaw, dt);
+    if state.player.feet.y < VOID_Y {
+        state.player = Player::new(spawn_point(&mut state.world));
+    }
+    let backwards = travel_in_time(state, dt);
+    update_bubble(state, dt);
+    update_explosions(state, dt);
+    pour_water(state, dt);
+    let edits = state.history.past().len();
+    // Also when nothing can go back any further, or they would start and stop.
+    if state.keys_down.contains(&KeyCode::KeyR) && !state.keys_down.contains(&KeyCode::KeyT) {
+        state.flock.rewind(dt, edits);
+    } else {
+        let bubble = state.bubble.is_some().then(|| (state.bubble_shape.0, bubble_radius(state)));
+        state.flock.live(&state.world, dt, edits, bubble);
+    }
+    state.debris.update(if backwards { -dt } else { dt });
+    state.sound.set_backwards(backwards);
+    let travelling = state.travel_time > 0.0;
+    let sun_speed = match backwards {
+        true => -FAST_SUN,
+        false if travelling || state.keys_down.contains(&KeyCode::KeyN) => FAST_SUN,
+        false => 1.0,
+    };
+    state.water_time += dt
+        * match backwards {
+            true => -FAST_WATER,
+            false if travelling => FAST_WATER,
+            false => 1.0,
+        };
+    // Kept within one day, so it stays precise however long the game runs.
+    state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
+    state.session_age += dt;
+    if state.session_age >= SESSION_INTERVAL {
+        store_session(state);
+    }
+    // `dark` works out the daylight where the sky isn't right above.
+    let light = |pos: Vec3, dark: fn(&World, IVec3) -> f32| {
+        let block = pos.floor().as_ivec3();
+        let height = state.world.height(block.x, block.z);
+        let under_the_sky = height.is_none_or(|height| block.y >= height as i32);
+        let daylight = if under_the_sky { 1.0 } else { dark(&state.world, block) };
+        (daylight, light_near(&state.world, block))
+    };
+    let mut moving = state.debris.mesh(|pos| light(pos, |_, _| 0.3)); // there can be a lot of it
+    state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
+    state.renderer.set_moving_mesh(&moving);
+    state.flash.1 = (state.flash.1 - dt).max(0.0);
+}
+
+/// Opens the menu, which pauses the game.
+fn open_menu(state: &mut State) {
+    set_mouse_grab(state, false);
+    state.keys_down.clear(); // they may be released before the game goes on
+    state.sound.set_paused(true);
+    state.menu = Some(Menu::new());
+    store_session(state);
+}
+
+fn close_menu(state: &mut State) {
+    state.menu = None;
+    state.sound.set_paused(false);
+    set_mouse_grab(state, true);
+    store_settings(state);
+}
+
+/// Passes input on to the menu and does what the player chose there.
+fn use_menu(state: &mut State, event_loop: &ActiveEventLoop, input: impl FnOnce(&mut Menu, &mut Settings) -> Option<Action>) {
+    let Some(menu) = &mut state.menu else { return };
+    let volume = state.settings.volume;
+    let action = input(menu, &mut state.settings);
+    apply_settings(state);
+    if state.settings.volume != volume {
+        state.sound.play_sample();
+    }
+    match action {
+        Some(Action::Resume) => close_menu(state),
+        Some(Action::Quit) => event_loop.exit(),
+        None => {}
+    }
+}
+
+fn apply_settings(state: &mut State) {
+    state.camera.sensitivity = state.settings.sensitivity as f32 / 100.0;
+    state.sound.set_volume(state.settings.volume);
+    // Not before the slider is let go, or passing a small value would throw everything away.
+    let is_dragging = state.menu.as_ref().is_some_and(Menu::is_dragging);
+    if !is_dragging && state.loader.view_distance() != state.settings.view_distance {
+        state.loader.set_view_distance(&mut state.world, state.settings.view_distance);
+        drop_distant(state);
+    }
+}
+
+/// Stores the settings, if they have changed.
+fn store_settings(state: &mut State) {
+    if state.stored_settings == state.settings {
+        return;
+    }
+    let path = settings_path();
+    match state.settings.store(&path) {
+        Ok(()) => state.stored_settings = state.settings,
+        Err(error) => log::error!("Couldn't store the settings in {}: {error}", path.display()),
+    }
+}
+
+/// Next to the saves.
+fn settings_path() -> PathBuf {
+    save::path_for_seed(SEED).with_file_name("settings.txt")
 }
 
 /// Opens the save file and returns the history of earlier runs.
@@ -411,8 +525,7 @@ fn load_chunks(state: &mut State) {
     let start = Instant::now();
     let feet = state.player.feet.floor().as_ivec3();
     if state.loader.move_to(&mut state.world, chunk_at(feet.x, feet.z)) {
-        state.renderer.keep_chunks(|pos| state.loader.is_drawn(pos));
-        state.flock.drop_unloaded(&state.world);
+        drop_distant(state);
     }
     while start.elapsed() < LOADING_BUDGET {
         match state.loader.step(&mut state.world) {
@@ -424,6 +537,12 @@ fn load_chunks(state: &mut State) {
             Step::Done => break,
         }
     }
+}
+
+/// Forgets what is in chunks that are no longer loaded.
+fn drop_distant(state: &mut State) {
+    state.renderer.keep_chunks(|pos| state.loader.is_drawn(pos));
+    state.flock.drop_unloaded(&state.world);
 }
 
 /// On the ground in the middle of the world, or on the nearest dry land in one direction if
@@ -856,5 +975,9 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,voxel=info")).init();
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut App::default()).expect("run app");
+    let mut app = App::default();
+    event_loop.run_app(&mut app).expect("run app");
+    // The sound library reports it as an error when the connection is closed on purpose.
+    log::set_max_level(log::LevelFilter::Off);
+    drop(app);
 }

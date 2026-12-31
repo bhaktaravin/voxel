@@ -1,7 +1,7 @@
 @group(0) @binding(0) var block_tex: texture_2d_array<f32>;
 @group(0) @binding(1) var block_sampler: sampler;
 
-const NO_TEXTURE: u32 = 0xffffffffu; // same as in hotbar.rs
+const NO_TEXTURE: u32 = 0xffffffffu; // same as in ui.rs
 
 struct VertexIn {
     @location(0) position: vec2<f32>, // already in clip space

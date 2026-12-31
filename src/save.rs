@@ -74,6 +74,14 @@ pub fn path_for_seed(seed: u32) -> PathBuf {
     folder.join(format!("seed-{seed}.txt"))
 }
 
+/// Writes a whole file. Goes through a second one, so that a crash halfway leaves the old one
+/// intact.
+pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let unfinished = path.with_extension("tmp");
+    fs::write(&unfinished, text)?;
+    fs::rename(&unfinished, path)
+}
+
 fn parse_event(line: &str) -> Option<Event> {
     match line.trim() {
         "blast" => return Some(Event::Blast),

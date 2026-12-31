@@ -42,16 +42,7 @@ pub enum Step {
 impl ChunkLoader {
     /// `view_distance` is in chunks.
     pub fn new(view_distance: i32) -> Self {
-        let mut offsets = Vec::new();
-        for z in -view_distance..=view_distance {
-            for x in -view_distance..=view_distance {
-                if distance_squared((0, 0), (x, z)) <= view_distance * view_distance {
-                    offsets.push((x, z));
-                }
-            }
-        }
-        offsets.sort_by_key(|offset| distance_squared((0, 0), *offset));
-        Self { view_distance, centre: (0, 0), offsets, progress: 0, drawn: HashSet::new() }
+        Self { view_distance, centre: (0, 0), offsets: offsets(view_distance), progress: 0, drawn: HashSet::new() }
     }
 
     /// Call every frame with the chunk the player is in. Drops distant chunks, and makes sure
@@ -66,12 +57,29 @@ impl ChunkLoader {
             return false;
         }
         self.centre = centre;
+        self.start_over(world);
+        true
+    }
+
+    /// Changes how far you can see. Drops chunks that are now too far away.
+    pub fn set_view_distance(&mut self, world: &mut World, view_distance: i32) {
+        self.view_distance = view_distance;
+        self.offsets = offsets(view_distance);
+        self.start_over(world);
+    }
+
+    pub fn view_distance(&self) -> i32 {
+        self.view_distance
+    }
+
+    /// Keeps the chunks that are near enough, and looks for missing ones from the centre again.
+    fn start_over(&mut self, world: &mut World) {
         self.progress = 0;
+        let centre = self.centre;
         let keep = self.view_distance + KEEP_MARGIN;
         let is_near = |pos: &ChunkPos| distance_squared(centre, *pos) <= keep * keep;
         world.unload_except(is_near);
         self.drawn.retain(is_near);
-        true
     }
 
     /// Does the next piece of work.
@@ -105,6 +113,20 @@ impl ChunkLoader {
     pub fn is_drawn(&self, pos: ChunkPos) -> bool {
         self.drawn.contains(&pos)
     }
+}
+
+/// Everything in view relative to the centre, nearest first.
+fn offsets(view_distance: i32) -> Vec<ChunkPos> {
+    let mut offsets = Vec::new();
+    for z in -view_distance..=view_distance {
+        for x in -view_distance..=view_distance {
+            if distance_squared((0, 0), (x, z)) <= view_distance * view_distance {
+                offsets.push((x, z));
+            }
+        }
+    }
+    offsets.sort_by_key(|offset| distance_squared((0, 0), *offset));
+    offsets
 }
 
 fn distance_squared(a: ChunkPos, b: ChunkPos) -> i32 {
@@ -158,6 +180,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn view_distance_can_change() {
+        let mut world = World::new(0, Vec::new());
+        let mut loader = ChunkLoader::new(3);
+        loader.move_to(&mut world, (4, 0));
+        finish(&mut loader, &mut world);
+        loader.set_view_distance(&mut world, 5);
+        assert_eq!(finish(&mut loader, &mut world).len(), 81 - 29); // only what is new
+        loader.set_view_distance(&mut world, 2);
+        assert_eq!(finish(&mut loader, &mut world), []);
+        assert!(loader.is_drawn((4, 0)) && !loader.is_drawn((9, 0)));
+        assert!(world.chunk((9, 0)).is_none());
     }
 
     #[test]

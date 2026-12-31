@@ -9,6 +9,8 @@ use std::{
 
 use glam::Vec3;
 
+use crate::save::replace_file;
+
 /// Positions further out than this can't be right.
 const FURTHEST: f32 = 1e7;
 
@@ -49,12 +51,9 @@ impl Session {
         session
     }
 
-    /// Replaces what was stored. Goes through a second file, so that a crash halfway leaves the
-    /// old one intact.
+    /// Replaces what was stored.
     pub fn store(&self, path: &Path) -> io::Result<()> {
-        let unfinished = path.with_extension("tmp");
-        fs::write(&unfinished, self.to_text())?;
-        fs::rename(&unfinished, path)
+        replace_file(path, &self.to_text())
     }
 
     fn to_text(self) -> String {

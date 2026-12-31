@@ -1,5 +1,8 @@
 use glam::{Mat4, Vec3};
 
+/// Radians to turn for each pixel the mouse moves, at the usual sensitivity.
+const USUAL_SENSITIVITY: f32 = 0.002;
+
 /// A first-person camera. `main` keeps its position at the player's eyes.
 pub struct Camera {
     pub position: Vec3,
@@ -9,6 +12,7 @@ pub struct Camera {
     pub pitch: f32,
     pub aspect: f32,
     pub fov_y: f32,
+    /// Compared to the usual.
     pub sensitivity: f32,
 }
 
@@ -20,7 +24,7 @@ impl Camera {
             pitch: 0.0,
             aspect,
             fov_y: 70f32.to_radians(),
-            sensitivity: 0.002,
+            sensitivity: 1.0,
         }
     }
 
@@ -50,7 +54,8 @@ impl Camera {
     }
 
     pub fn on_mouse_move(&mut self, dx: f64, dy: f64) {
-        self.turn_to(self.yaw + dx as f32 * self.sensitivity, self.pitch - dy as f32 * self.sensitivity);
+        let speed = USUAL_SENSITIVITY * self.sensitivity;
+        self.turn_to(self.yaw + dx as f32 * speed, self.pitch - dy as f32 * speed);
     }
 
     pub fn turn_to(&mut self, yaw: f32, pitch: f32) {
