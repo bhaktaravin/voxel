@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 16] = [
+pub const ALL: [Texture; 17] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -21,6 +21,7 @@ pub const ALL: [Texture; 16] = [
     Texture::Wool,
     Texture::SheepSkin,
     Texture::SheepFace,
+    Texture::Sapling,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,6 +44,8 @@ pub enum Texture {
     SheepSkin,
     /// Only the top left corner is used, about 7 by 8 pixels.
     SheepFace,
+    /// Only for the hotbar.
+    Sapling,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -117,6 +120,15 @@ impl Texture {
                 (3, 5..=6) => (NOSE, 1.0),
                 _ => (SHEEP_SKIN, noise(17, x, y)),
             },
+            // A little tree with a round crown.
+            Texture::Sapling => {
+                let (dx, dy) = (x as f32 - 7.5, y as f32 - 5.5);
+                match (x, y) {
+                    _ if dx * dx + dy * dy < 21.0 => Texture::Leaves.color(x, y),
+                    (7..=8, 9..=14) => (BARK, 0.5 + 0.5 * noise(6, x, y)),
+                    _ => (TORCH_BACKGROUND, 1.0),
+                }
+            }
             // Slanted facets with bright edges between them.
             Texture::Crystal => match (x + y * 2) % 8 {
                 0 => (CRYSTAL_EDGE, 1.0),

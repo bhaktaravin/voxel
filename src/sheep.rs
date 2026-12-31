@@ -497,7 +497,7 @@ fn look_ahead(world: &World, feet: Vec3, forward: Vec3) -> Ahead {
         return if has_room { Ahead::Step } else { Ahead::Obstacle };
     }
     // The first thing below that isn't air.
-    let ground = (0..=DEEPEST_DROP + 1).map(|depth| block(pos - IVec3::Y * depth)).find(|block| *block != Block::Air && !block.is_torch());
+    let ground = (0..=DEEPEST_DROP + 1).map(|depth| block(pos - IVec3::Y * depth)).find(|block| !matches!(block, Block::Air | Block::Torch(_) | Block::Sapling));
     if ground.is_some_and(|block| block.is_solid()) { Ahead::Clear } else { Ahead::Obstacle }
 }
 

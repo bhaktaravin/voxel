@@ -8,6 +8,7 @@ mod daylight;
 mod debris;
 mod explosion;
 mod font;
+mod garden;
 mod history;
 mod hotbar;
 mod inventory;
@@ -38,10 +39,11 @@ use std::{collections::HashSet, path::PathBuf, process::ExitCode, sync::Arc, tim
 use blocklight::light_near;
 use camera::Camera;
 use chunk::{Block, Facing};
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
 use explosion::Explosion;
+use garden::{Garden, Passing};
 use history::{Event, Fall, History, Reversal};
 use inventory::{Change, item};
 use loader::{ChunkLoader, Step};
@@ -55,7 +57,9 @@ use settings::Settings;
 use sheep::Flock;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
+use terrain::hash;
 use timber::{Crash, Timber};
+use trees::Tree;
 use trouble::{Trouble, because};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
@@ -161,6 +165,7 @@ struct State {
     water_time: f32,
     debris: Debris,
     timber: Timber,
+    garden: Garden,
     flock: Flock,
     sound: Sound,
     footsteps: Footsteps,
@@ -378,6 +383,7 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
     if let Some(session) = &session {
         camera.turn_to(session.yaw, session.pitch);
     }
+    let garden = Garden::new(&world, session.as_ref().map_or(&[], |session| &session.saplings));
     let mut state = State {
         seed,
         next_world: None,
@@ -395,6 +401,7 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
         water_time: 0.0,
         debris: Debris::default(),
         timber: Timber::default(),
+        garden,
         flock: Flock::default(),
         sound,
         footsteps: Footsteps::default(),
@@ -411,9 +418,10 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
         bubble: None,
         bubble_shape: (Vec3::ZERO, 0.0),
         time_of_day: session
+            .as_ref()
             .map_or(START_TIME * DAY_LENGTH, |session| session.time_of_day.rem_euclid(DAY_LENGTH)),
-        selected: session.map_or(0, |session| session.slot.min(hotbar::BLOCKS.len() - 1)),
-        unlimited: session.is_some_and(|session| session.unlimited),
+        selected: session.as_ref().map_or(0, |session| session.slot.min(hotbar::BLOCKS.len() - 1)),
+        unlimited: session.as_ref().is_some_and(|session| session.unlimited),
         stored_session: session,
         session_age: 0.0,
         settings,
@@ -484,6 +492,7 @@ fn live(state: &mut State, dt: f32) {
             false if travelling => FAST_WATER,
             false => 1.0,
         };
+    grow_saplings(state, dt, sun_speed * dt);
     // Kept within one day, so it stays precise however long the game runs.
     state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
     state.session_age += dt;
@@ -501,6 +510,7 @@ fn live(state: &mut State, dt: f32) {
     let mut moving = state.debris.mesh(|pos| light(pos, |_, _| 0.3)); // there can be a lot of it
     state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
     state.timber.mesh(&mut moving, |pos| light(pos, |_, _| 0.5));
+    state.garden.mesh(&state.world, &mut moving, |pos| light(pos, daylight_at));
     state.renderer.set_moving_mesh(&moving);
     state.flash.1 = (state.flash.1 - dt).max(0.0);
 }
@@ -671,9 +681,10 @@ fn store_session(state: &mut State) {
         slot: state.selected,
         unlimited: state.unlimited,
         time_of_day: state.time_of_day,
+        saplings: state.garden.ages(&state.world),
     };
     // Without a save file there is no folder to put it in either.
-    if state.save.is_none() || state.stored_session == Some(session) {
+    if state.save.is_none() || state.stored_session.as_ref() == Some(&session) {
         return;
     }
     let path = session::path_beside(&save::path_for_seed(state.seed));
@@ -712,7 +723,7 @@ fn set_blocks(state: &mut State, positions: &[IVec3], block: Block, items: impl 
         // Torches go first, so that going back in time they return after what holds them.
         let torches: Vec<_> = positions
             .iter()
-            .flat_map(|pos| state.world.torches_on(*pos))
+            .flat_map(|pos| state.world.things_on(*pos))
             .filter(|torch| !positions.contains(torch))
             .collect();
         for torch in &torches {
@@ -733,6 +744,51 @@ fn set_blocks(state: &mut State, positions: &[IVec3], block: Block, items: impl 
     redraw_chunks(state, changed);
 }
 
+/// How many saplings a tree leaves behind when the player cuts it: often one, sometimes none or
+/// two. `edits` is how much has happened in this world, which makes it differ every time.
+fn saplings_from(foot: IVec3, edits: usize) -> i32 {
+    [0, 1, 1, 2][hash(edits as u32 ^ foot.y as u32, IVec2::new(foot.x, foot.z)) as usize / 7 % 4]
+}
+
+/// Whether a tree could stand where its sapling is.
+fn has_room(world: &World, player: &Player, flock: &Flock, tree: &Tree) -> bool {
+    tree.blocks().into_iter().all(|(pos, part)| {
+        let block = world.get(pos.x, pos.y, pos.z);
+        let is_free = pos == tree.base() || matches!(block, Block::Air | Block::Leaves);
+        let is_in_the_way = player.overlaps(pos) || flock.is_in_the_way(pos);
+        is_valid_height(pos.y)
+            && world.chunk(chunk_at(pos.x, pos.z)).is_some()
+            // Leaves only grow where there is nothing.
+            && if part == Block::Wood { is_free && !is_in_the_way } else { block != Block::Air || !is_in_the_way }
+    })
+}
+
+/// Lets time pass for the saplings, and puts trees in the place of those that are done growing.
+fn grow_saplings(state: &mut State, dt: f32, sun: f32) {
+    let passing = Passing {
+        dt,
+        sun,
+        bubble: state.bubble.is_some().then(|| (state.bubble_shape.0, bubble_radius(state))),
+        // A new tree would take the place of the future that the player can still go to.
+        may_ripen: !state.history.has_future() && state.travel_time == 0.0,
+    };
+    let room = |tree: &Tree| has_room(&state.world, &state.player, &state.flock, tree);
+    for tree in state.garden.update(&state.world, passing, room) {
+        let mut blocks = tree.blocks(); // the lowest of the trunk first, which is the sapling's place
+        blocks.retain(|(pos, block)| *block == Block::Wood || state.world.get(pos.x, pos.y, pos.z) == Block::Air);
+        state.history.grew(blocks.len());
+        record(state, Event::Grew(blocks.len()));
+        let mut changed = HashSet::new();
+        for (pos, block) in blocks {
+            changed.extend(state.world.set(pos, block));
+            state.history.edit(pos, block);
+            record(state, Event::Edit(pos, block));
+        }
+        redraw_chunks(state, changed);
+        state.sound.play(Effect::Place, tree.base().as_vec3() + 0.5, &state.camera, 0.0);
+    }
+}
+
 /// Lets trees fall whose trunk was just cut in one of these places. `away` is where from.
 fn fell_trees(state: &mut State, cuts: &[IVec3], away: Vec3, collects: bool) {
     for tree in timber::cut_trees(&state.world, &state.history, cuts) {
@@ -740,7 +796,7 @@ fn fell_trees(state: &mut State, cuts: &[IVec3], away: Vec3, collects: bool) {
         // Torches on it fall off. They go first, so that going back in time they return last.
         let torches: Vec<_> = blocks
             .iter()
-            .flat_map(|(pos, _)| state.world.torches_on(*pos))
+            .flat_map(|(pos, _)| state.world.things_on(*pos))
             .map(|pos| (pos, state.world.get(pos.x, pos.y, pos.z)))
             .collect();
         for (pos, torch) in &torches {
@@ -754,8 +810,13 @@ fn fell_trees(state: &mut State, cuts: &[IVec3], away: Vec3, collects: bool) {
         state.history.fell(fall);
         record(state, Event::Fell(fall));
         let positions: Vec<_> = blocks.iter().map(|(pos, _)| *pos).collect();
+        let saplings = if collects { saplings_from(foot, id) } else { 0 };
+        if saplings > 0 {
+            state.history.item(Block::Sapling, saplings);
+            record(state, Event::Item(Block::Sapling, saplings));
+        }
         set_blocks(state, &positions, Block::Air, |block| match block {
-            Block::Wood | Block::Torch(_) if collects => vec![(item(block), 1)],
+            Block::Wood | Block::Torch(_) | Block::Sapling if collects => vec![(item(block), 1)],
             _ => Vec::new(),
         });
         drop_tree(state, id, fall, blocks, 0.0);
@@ -1023,6 +1084,11 @@ fn send_debris_home(state: &mut State) {
             left = *first;
             continue;
         }
+        if let Some(growth) = state.history.growth_before(left) {
+            left = growth.start; // the whole tree becomes a sapling at once
+            undone_at += 1.0 / travel_speed(undone_at);
+            continue;
+        }
         left -= 1;
         let (pos, block, previous) = state.history.edit_at(left);
         let time_left = (undone_at - state.travel_time).max(0.0);
@@ -1092,6 +1158,33 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
                 state.pending_edits -= 1.0;
                 continue;
             }
+            if let Some(growth) = state.history.growth_before(now) {
+                let (sapling, ..) = state.history.edit_at(growth.start);
+                for _ in growth {
+                    if let Some((pos, block)) = state.history.undo() {
+                        let block = block.unwrap_or_else(|| state.world.original(pos));
+                        changed.extend(state.world.set(pos, block));
+                        record(state, Event::Undo);
+                    }
+                }
+                state.garden.shrink(&state.world, sapling);
+                state.pending_edits -= 1.0;
+                continue;
+            }
+        } else if let Some(growth) = state.history.growth_at(now) {
+            let (sapling, ..) = state.history.edit_at(now);
+            if !state.garden.hurry(&state.world, sapling) {
+                state.pending_edits = 1.0; // goes on once it is as large as its tree
+                break;
+            }
+            for _ in growth {
+                if let Some((pos, block)) = state.history.redo() {
+                    changed.extend(state.world.set(pos, block));
+                    record(state, Event::Redo);
+                }
+            }
+            state.pending_edits -= 1.0;
+            continue;
         } else if let Some(fall) = state.history.fall_at(now) {
             let mut blocks = Vec::new();
             for _ in state.history.fall_edits(now) {
@@ -1166,7 +1259,8 @@ fn place_block(state: &mut State) {
             return; // nothing goes on a torch, or in its place
         }
         let block = match hotbar::BLOCKS[state.selected] {
-            Block::Torch(_) if replaced == Block::Water => return,
+            Block::Torch(_) | Block::Sapling if replaced == Block::Water => return,
+            Block::Sapling if hit.normal != IVec3::Y || !matches!(holder, Block::Grass | Block::Dirt) => return,
             Block::Torch(_) => match Facing::from_direction(hit.normal) {
                 Some(facing) => Block::Torch(facing),
                 None => return,
@@ -1175,8 +1269,8 @@ fn place_block(state: &mut State) {
         };
         let cost = if state.unlimited { Some(Vec::new()) } else { state.history.inventory().cost(block) };
         let Some(cost) = cost else { return };
-        // Don't place blocks inside the player or a sheep. Torches aren't in the way.
-        if block.is_torch() || !(state.player.overlaps(target) || state.flock.is_in_the_way(target)) {
+        // Don't place blocks inside the player or a sheep. Torches and saplings aren't in the way.
+        if !block.is_solid() || !(state.player.overlaps(target) || state.flock.is_in_the_way(target)) {
             state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
             set_blocks(state, &[target], block, |_| cost.clone());
         }

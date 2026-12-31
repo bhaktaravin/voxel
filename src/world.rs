@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{IVec2, IVec3, Vec3};
 
@@ -35,6 +35,8 @@ pub struct World {
     chunks: HashMap<ChunkPos, Chunk>,
     /// Every block the player has changed, including in chunks that aren't loaded.
     edits: HashMap<ChunkPos, HashMap<IVec3, Block>>,
+    /// Where there are saplings, including in chunks that aren't loaded.
+    saplings: HashSet<IVec3>,
     /// Chunks as they were generated, kept by `original` in case it is asked again.
     originals: HashMap<ChunkPos, Chunk>,
 }
@@ -46,6 +48,7 @@ impl World {
             terrain: Terrain::new(seed),
             chunks: HashMap::new(),
             edits: HashMap::new(),
+            saplings: HashSet::new(),
             originals: HashMap::new(),
         };
         for (pos, block) in edits {
@@ -58,6 +61,11 @@ impl World {
 
     fn remember_edit(&mut self, pos: IVec3, block: Block) {
         self.edits.entry(chunk_at(pos.x, pos.z)).or_default().insert(pos, block);
+        if block == Block::Sapling {
+            self.saplings.insert(pos);
+        } else {
+            self.saplings.remove(&pos);
+        }
     }
 
     /// Generates a chunk, with the player's edits, unless it is already loaded. Returns
@@ -95,6 +103,19 @@ impl World {
     /// The trees that grew in an area, whether or not they still stand.
     pub fn trees_in(&self, min: IVec2, max: IVec2) -> Vec<Tree> {
         trees::trees_in(&self.terrain, min, max)
+    }
+
+    /// The tree that a sapling becomes. `id` is as for `trees::planted`.
+    pub fn planted_tree(&self, sapling: IVec3, id: Option<usize>) -> Tree {
+        trees::planted(&self.terrain, sapling, id)
+    }
+
+    pub fn saplings(&self) -> impl Iterator<Item = IVec3> {
+        self.saplings.iter().copied()
+    }
+
+    pub fn is_sapling(&self, pos: IVec3) -> bool {
+        self.saplings.contains(&pos)
     }
 
     pub fn unload_except(&mut self, keep: impl Fn(&ChunkPos) -> bool) {
@@ -200,12 +221,12 @@ impl World {
         self.lights_around(pos).map(reach).max().unwrap_or(0)
     }
 
-    /// The torches that are held by the block at a position.
-    pub fn torches_on(&self, pos: IVec3) -> impl Iterator<Item = IVec3> {
+    /// The torches that are held by the block at a position, and the sapling that grows on it.
+    pub fn things_on(&self, pos: IVec3) -> impl Iterator<Item = IVec3> {
         Facing::ALL.into_iter().filter_map(move |facing| {
             let torch = pos + facing.direction();
             (self.get(torch.x, torch.y, torch.z) == Block::Torch(facing)).then_some(torch)
-        })
+        }).chain(Some(pos + IVec3::Y).filter(|above| self.is_sapling(*above)))
     }
 
     /// Finds the first block along a ray by stepping from one block boundary to the next,
@@ -374,7 +395,7 @@ mod tests {
         world.set(block + IVec3::Y, Block::Torch(Facing::Up));
         world.set(block + IVec3::X, Block::Torch(Facing::East));
         world.set(block + IVec3::Z, Block::Torch(Facing::West)); // held by something else
-        assert!(world.torches_on(block).eq([block + IVec3::Y, block + IVec3::X]));
+        assert!(world.things_on(block).eq([block + IVec3::Y, block + IVec3::X]));
     }
 
     #[test]

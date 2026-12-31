@@ -75,6 +75,7 @@ pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
         Block::Wood if normal[1] == 0 => Some(Texture::WoodSide),
         Block::Wood => Some(Texture::WoodEnd),
         Block::Leaves => Some(Texture::Leaves),
+        Block::Sapling => Some(Texture::Leaves),
         // Only for the pieces of a broken one: whole torches aren't cubes.
         Block::Torch(_) => Some(Texture::WoodSide),
         Block::Coal => Some(Texture::Coal),
@@ -223,6 +224,9 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> ChunkMesh
         for z in 0..DEPTH {
             for x in 0..WIDTH {
                 let block = chunk.get(x, y, z);
+                if block == Block::Sapling {
+                    continue; // the garden draws it
+                }
                 if let Block::Torch(facing) = block {
                     let corner = IVec3::new(origin_x + x as i32, y as i32, origin_z + z as i32);
                     add_torch(&mut vertices, &mut indices, corner.as_vec3(), facing);

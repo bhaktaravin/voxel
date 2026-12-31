@@ -29,6 +29,9 @@ explosions, and a key that rewinds time.
   rewinding takes back what you collected. Press C to build without limits instead.
 - **Falling trees.** Cut the trunk and the tree topples over, away from you, and you get its wood.
   When you rewind, it stands up again. Wood you placed yourself stays where it is.
+- **Saplings.** Trees you cut often leave one or two. Plant them on grass or earth, and each grows
+  into a tree in five minutes, or faster while you hold N. Rewinding shrinks it back into the
+  ground.
 - **Sounds** of wind, lapping water, footsteps, splashes and sheep, which play backwards when
   time does.
 - **As many worlds as you like**, each with its own landscape. Press Esc and choose Worlds.
@@ -77,17 +80,18 @@ and this list. Switching to another window does the same.
 | F | Switch between walking and flying |
 | Left click | Break a block |
 | Right click | Place the selected block |
-| 1 – 9, 0 | Select stone, dirt, grass, wood, leaves, torches, crystal, coal, iron or gold |
+| 1 – 9, 0, - | Select stone, dirt, grass, wood, leaves, torches, crystal, coal, iron, gold or saplings |
 | C | Switch between collecting blocks and unlimited building |
 | E | Set off an explosion where you are looking |
 | R (hold) | Rewind time |
 | T (hold) | Go forward in time again |
 | B (hold) | Open a time bubble: rewind only the area you are looking at |
-| N (hold) | Make the day pass faster |
+| N (hold) | Make the day pass faster, and saplings grow faster |
 | Esc | Pause and open the menu, or go back to the game |
 
 If you change something after rewinding, that starts a new timeline and the old future is
 gone. Using a time bubble counts as a change too, so R can rewind it.
+Saplings wait with becoming trees while there is a future to go to, so they can't erase it.
 A bubble can't put back a block you collected and have already used elsewhere.
 
 ## Your worlds
@@ -97,7 +101,7 @@ played last.
 
 Changes are saved as you make them to `~/.local/share/voxel/seed-<seed>.txt`, or under
 `$XDG_DATA_HOME` if that is set. It is a plain text file with one change per line. Where
-you are, the time of day and the selected block are kept next to it in `seed-<seed>-player.txt`.
+you are, the time of day, the selected block and the age of saplings are kept next to it in `seed-<seed>-player.txt`.
 The menu shows the seed of each world. Worlds can't be deleted in the menu: close the game and
 delete both files. To play the landscape of a certain seed, make an empty file with its name.
 
@@ -144,6 +148,7 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
 | `session.rs` | Stores where you are, to carry on from there |
+| `garden.rs` | Lets saplings grow |
 | `timber.rs` | Decides which part of a tree falls, and how |
 | `explosion.rs`, `debris.rs` | Things that go boom |
 | `sound.rs`, `noises.rs` | Computes and mixes the sounds, and decides when you hear steps, wind and water |

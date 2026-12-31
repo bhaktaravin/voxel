@@ -7,9 +7,9 @@ use glam::{IVec2, IVec3, Quat, Vec3};
 use crate::{
     blocklight::Glow,
     chunk::Block,
-    history::{Fall, History},
+    history::{Fall, History, Origin},
     mesh::{self, Mesh, face_texture},
-    trees::Tree,
+    trees::{REACH, Tree},
     world::{World, chunk_at},
 };
 
@@ -31,40 +31,55 @@ pub fn rise_time(travel_time: f32, age: f32) -> f32 {
     ((speed * speed + 2.0 * RISE_ACCELERATION * age).sqrt() - speed) / RISE_ACCELERATION
 }
 
+/// The trees in an area, both those that came with the land and those that grew from saplings,
+/// whether or not they still stand.
+fn trees_in(world: &World, history: &History, min: IVec2, max: IVec2) -> Vec<Tree> {
+    let mut trees = world.trees_in(min, max);
+    let grown = history.growths(min - REACH, max + REACH);
+    trees.extend(grown.map(|(id, sapling)| world.planted_tree(sapling, Some(id))));
+    trees
+}
+
 /// The trees whose own trunk was cut in any of these places, which are empty by now.
 pub fn cut_trees(world: &World, history: &History, cuts: &[IVec3]) -> Vec<Tree> {
     let columns = || cuts.iter().map(|pos| IVec2::new(pos.x, pos.z));
     let (Some(min), Some(max)) = (columns().reduce(IVec2::min), columns().reduce(IVec2::max)) else {
         return Vec::new();
     };
-    let mut trees = world.trees_in(min, max);
+    let mut trees = trees_in(world, history, min, max);
     // Wood that the player put there isn't part of the tree any more.
-    trees.retain(|tree| tree.trunk().any(|pos| cuts.contains(&pos) && history.is_first_change(pos)));
+    let was_its_own = |tree: &Tree, pos| history.earlier_origin(pos) == Some(tree.origin);
+    trees.retain(|tree| tree.trunk().any(|pos| cuts.contains(&pos) && was_its_own(tree, pos)));
     trees
 }
 
 /// The place where a tree is cut, and everything above that is still as it grew.
 pub fn loose_part(world: &mut World, history: &History, tree: &Tree) -> Option<(IVec3, Vec<(IVec3, Block)>)> {
     let foot = tree.trunk().find(|pos| world.get(pos.x, pos.y, pos.z).is_empty())?;
-    let others: Vec<_> = world
-        .trees_in(tree.min(), tree.max())
+    let others: Vec<_> = trees_in(world, history, tree.min(), tree.max())
         .into_iter()
-        .filter(|other| other.trunk().next() != tree.trunk().next())
-        .filter(|other| other.trunk().last().is_some_and(|top| history.standing_edit(top).is_none()))
+        .filter(|other| (other.base(), other.origin) != (tree.base(), tree.origin))
+        .filter(|other| other.trunk().last().is_some_and(|top| history.origin(top) == other.origin))
         .flat_map(|other| other.blocks())
         .map(|(pos, _)| pos)
         .collect();
     let mut blocks = tree.blocks();
     blocks.retain(|(pos, block)| {
         let is_above = if *block == Block::Wood { pos.y > foot.y } else { pos.y >= foot.y };
+        // Where trees touch, only one of them got to put its leaves, so it doesn't matter which.
+        let is_grown = match history.origin(*pos) {
+            Origin::Change => false,
+            origin => *block == Block::Leaves || origin == tree.origin,
+        };
         // Leaves that also belong to a tree that still stands stay with that one.
         is_above
-            && history.standing_edit(*pos).is_none()
+            && is_grown
             && !others.contains(pos)
             && *block
-                == match world.chunk(chunk_at(pos.x, pos.z)) {
-                    Some(_) => world.get(pos.x, pos.y, pos.z),
-                    None => world.original(*pos),
+                == match (world.chunk(chunk_at(pos.x, pos.z)), history.standing_edit(*pos)) {
+                    (Some(_), _) => world.get(pos.x, pos.y, pos.z),
+                    (None, Some(edit)) => history.edit_at(edit).1,
+                    (None, None) => world.original(*pos),
                 }
     });
     (!blocks.is_empty()).then_some((foot, blocks))
@@ -269,6 +284,36 @@ mod tests {
         let (_, blocks) = loose_part(&mut world, &history, tree).unwrap();
         assert!(!blocks.iter().any(|(pos, _)| *pos == trunk[2]));
         assert!(blocks.iter().any(|(pos, _)| *pos == trunk[3]));
+    }
+
+    #[test]
+    fn trees_that_grew_from_saplings_fall_as_well() {
+        let (mut world, mut history, trees) = forest(1);
+        // In the place of a tree, two blocks from the leaves of its neighbours or closer.
+        for _ in 0..2 {
+            let base = trees[0].base();
+            edit(&mut world, &mut history, base, Block::Air);
+            let felled = cut_trees(&world, &history, &[base]);
+            assert_eq!(felled.len(), 1);
+            for (pos, _) in loose_part(&mut world, &history, &felled[0]).unwrap().1 {
+                edit(&mut world, &mut history, pos, Block::Air);
+            }
+            edit(&mut world, &mut history, base, Block::Sapling);
+            let tree = world.planted_tree(base, None);
+            let mut blocks = tree.blocks();
+            blocks.retain(|(pos, block)| *block == Block::Wood || world.get(pos.x, pos.y, pos.z) == Block::Air);
+            history.grew(blocks.len());
+            for (pos, block) in &blocks {
+                edit(&mut world, &mut history, *pos, *block);
+            }
+            assert_eq!(history.growths(tree.min(), tree.max()).last().unwrap().1, base);
+            // Cutting a piece the player put in its trunk does nothing.
+            let trunk: Vec<_> = tree.trunk().collect();
+            for block in [Block::Air, Block::Wood, Block::Air] {
+                edit(&mut world, &mut history, trunk[1], block);
+            }
+            assert!(cut_trees(&world, &history, &[trunk[1]]).is_empty());
+        }
     }
 
     #[test]

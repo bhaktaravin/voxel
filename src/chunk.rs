@@ -22,6 +22,7 @@ pub enum Block {
     Gold,
     Crystal,
     Water,
+    Sapling,
 }
 
 /// Which way a torch points, away from the block that holds it.
@@ -69,12 +70,12 @@ pub struct Chunk {
 impl Block {
     /// Whether light can't pass.
     pub fn blocks_light(self) -> bool {
-        !matches!(self, Block::Air | Block::Leaves | Block::Torch(_) | Block::Water)
+        !matches!(self, Block::Air | Block::Leaves | Block::Torch(_) | Block::Water | Block::Sapling)
     }
 
     /// Whether it fills its whole space, so you can stand on it and can't see past it.
     pub fn is_solid(self) -> bool {
-        !matches!(self, Block::Air | Block::Torch(_) | Block::Water)
+        !matches!(self, Block::Air | Block::Torch(_) | Block::Water | Block::Sapling)
     }
 
     /// Whether other blocks can be put in its place.
@@ -106,6 +107,7 @@ impl Block {
                 let centre = Vec3::new(0.5, height, 0.5) - lean * 0.3;
                 Some((centre - Vec3::new(0.2, 0.0, 0.2), centre + Vec3::new(0.2, 0.7, 0.2)))
             }
+            Block::Sapling => Some((Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.8, 0.8, 0.8))),
             _ => Some((Vec3::ZERO, Vec3::ONE)),
         }
     }

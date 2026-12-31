@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// The blocks you can place, from left to right. Torches turn to suit where they are put.
-pub const BLOCKS: [Block; 10] = [
+pub const BLOCKS: [Block; 11] = [
     Block::Stone,
     Block::Dirt,
     Block::Grass,
@@ -21,6 +21,7 @@ pub const BLOCKS: [Block; 10] = [
     Block::Coal,
     Block::Iron,
     Block::Gold,
+    Block::Sapling,
 ];
 
 /// The most quads a number needs: one behind it, and one for each pixel of its digits.
@@ -69,6 +70,7 @@ pub fn slot_for_key(key: KeyCode) -> Option<usize> {
         KeyCode::Digit8,
         KeyCode::Digit9,
         KeyCode::Digit0,
+        KeyCode::Minus,
     ];
     keys.iter().position(|digit| *digit == key).filter(|slot| *slot < BLOCKS.len())
 }
@@ -92,6 +94,7 @@ pub fn vertices(selected: usize, counts: Counts, screen: (u32, u32)) -> Vec<UiVe
     for (i, block) in BLOCKS.into_iter().enumerate() {
         let (image, part) = match block {
             Block::Torch(_) => (Some(Texture::Torch), TORCH_PART),
+            Block::Sapling => (Some(Texture::Sapling), WHOLE),
             _ => (face_texture(block, [0, 0, 1]), WHOLE),
         };
         let icon = slot - margin * 2;
@@ -155,7 +158,8 @@ mod tests {
         assert_eq!(icons.len(), BLOCKS.len());
         assert!(icons.iter().all(|texture| *texture != NO_TEXTURE));
         assert_eq!(slot_for_key(KeyCode::Digit1), Some(0));
-        assert_eq!(slot_for_key(KeyCode::Digit0), Some(BLOCKS.len() - 1));
+        assert_eq!(slot_for_key(KeyCode::Digit0), Some(9));
+        assert_eq!(slot_for_key(KeyCode::Minus), Some(BLOCKS.len() - 1));
         assert_eq!(slot_for_key(KeyCode::KeyW), None);
     }
 }

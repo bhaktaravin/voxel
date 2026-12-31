@@ -7,11 +7,12 @@ use glam::{IVec2, IVec3, Vec2};
 use crate::{
     caves::Caves,
     chunk::Block,
+    history::Origin,
     terrain::{Terrain, fractal_noise, hash, smoothstep},
 };
 
 /// How far leaves reach sideways from the trunk.
-const REACH: i32 = 2;
+pub const REACH: i32 = 2;
 /// The land is divided into squares of this size with at most one tree in each.
 const CELL: i32 = 7;
 /// Keeps trees in neighbouring cells at least this far apart.
@@ -27,6 +28,16 @@ pub struct Tree {
     base: IVec3,
     trunk_height: i32,
     seed: u32,
+    /// Whether it has been there from the start or grew from a sapling.
+    pub origin: Origin,
+}
+
+/// The tree that a sapling in this position becomes. `id` is the number of its first edit once it
+/// has grown.
+pub fn planted(terrain: &Terrain, base: IVec3, id: Option<usize>) -> Tree {
+    let seed = hash(terrain.seed() ^ 0x7EE_0007 ^ base.y as u32, IVec2::new(base.x, base.z));
+    let origin = id.map_or(Origin::Change, Origin::Growth);
+    Tree { base, trunk_height: 5 + (seed / 16 % 3) as i32, seed, origin }
 }
 
 /// All trees with any part inside the area from `min` to `max` (inclusive, as x and z).
@@ -69,10 +80,16 @@ fn tree_in_cell(terrain: &Terrain, cell: IVec2) -> Option<Tree> {
         // At least 5 leaves room to walk under the lowest leaves.
         trunk_height: 5 + random(0x7EE_0005, 3),
         seed: hash(terrain.seed() ^ 0x7EE_0006, cell),
+        origin: Origin::Land,
     })
 }
 
 impl Tree {
+    /// The lowest block of the trunk.
+    pub fn base(&self) -> IVec3 {
+        self.base
+    }
+
     /// The blocks of the trunk, lowest first.
     pub fn trunk(&self) -> impl Iterator<Item = IVec3> {
         (0..self.trunk_height).map(|y| self.base + IVec3::Y * y)

@@ -49,7 +49,7 @@ const CONTROLS: [(&str, &str); 16] = [
     ("Left Ctrl", "Move faster"),
     ("Left click", "Break a block"),
     ("Right click", "Place a block"),
-    ("1 - 9, 0", "Choose a block"),
+    ("1 - 9, 0, -", "Choose a block"),
     ("F", "Fly or walk"),
     ("C", "Collect blocks or build freely"),
     ("E", "Explosion"),

@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use crate::{
     chunk::Block,
@@ -32,6 +32,9 @@ pub enum Event {
     Blast,
     /// The next few edits are the blocks of a tree that falls over.
     Fell(Fall),
+    /// As many of the next edits are the blocks of a tree that grew from a sapling. The first is
+    /// where the sapling was.
+    Grew(usize),
     /// The next edit also changes how many of a block the player has. There can be several of
     /// these for one edit.
     Item(Block, i32),
@@ -39,6 +42,17 @@ pub enum Event {
     Undo,
     /// Time went forward again by one edit.
     Redo,
+}
+
+/// Where a block comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// It has been there from the start.
+    Land,
+    /// It grew from a sapling, as part of the tree with this first edit.
+    Growth(usize),
+    /// Anything else, such as the player placing or removing it.
+    Change,
 }
 
 struct Edit {
@@ -50,6 +64,8 @@ struct Edit {
     is_blast: bool,
     /// The falling tree it belongs to, and the index of that tree's first edit.
     fall: Option<(usize, Fall)>,
+    /// The index of the first edit of the growing tree it belongs to.
+    growth: Option<usize>,
     /// The edit this position now looks as it did after: usually this one, but an earlier one
     /// for a revert. `None` means the original block.
     state: Option<usize>,
@@ -79,6 +95,8 @@ pub struct History {
     blast_is_next: bool,
     /// The tree whose edits are being added.
     next_fall: Option<(usize, Fall)>,
+    /// The same for a growing tree, with the number of edits.
+    next_growth: Option<(usize, usize)>,
     /// The `items` of the next edit.
     next_items: Vec<Change>,
     /// What the player has at the current point in time.
@@ -94,6 +112,7 @@ impl History {
                 Event::Revert(pos, block) => history.revert(*pos, *block),
                 Event::Blast => history.blast(),
                 Event::Fell(fall) => history.fell(*fall),
+                Event::Grew(edits) => history.grew(*edits),
                 Event::Item(block, change) => history.item(*block, *change),
                 Event::Undo => _ = history.undo(),
                 Event::Redo => _ = history.redo(),
@@ -129,6 +148,53 @@ impl History {
     /// Announces that the next edits are the blocks of a falling tree.
     pub fn fell(&mut self, fall: Fall) {
         self.next_fall = Some((self.now, fall));
+    }
+
+    /// Announces that as many of the next edits are the blocks of a tree that grew.
+    pub fn grew(&mut self, edits: usize) {
+        self.next_growth = Some((self.now, edits));
+    }
+
+    /// The edits of the tree that grew just before edit number `index`.
+    pub fn growth_before(&self, index: usize) -> Option<Range<usize>> {
+        let first = self.edits[index.checked_sub(1)?].growth?;
+        Some(first..index)
+    }
+
+    /// The edits of the tree that grew from edit number `index` on.
+    pub fn growth_at(&self, index: usize) -> Option<Range<usize>> {
+        self.edits.get(index)?.growth.filter(|first| *first == index)?;
+        Some(index..index + self.edits[index..].iter().take_while(|edit| edit.growth == Some(index)).count())
+    }
+
+    /// The trees that grew from saplings in an area up to now: the index of the first edit of
+    /// each, and where the sapling was.
+    pub fn growths(&self, min: IVec2, max: IVec2) -> impl Iterator<Item = (usize, IVec3)> {
+        let grown = self.edits[..self.now].iter().enumerate();
+        grown.filter(|(index, edit)| edit.growth == Some(*index)).map(|(index, edit)| (index, edit.pos)).filter(
+            move |(_, pos)| {
+                let column = IVec2::new(pos.x, pos.z);
+                column.cmpge(min).all() && column.cmple(max).all()
+            },
+        )
+    }
+
+    /// Where the block in this position comes from.
+    pub fn origin(&self, pos: IVec3) -> Origin {
+        self.origin_of(self.standing_edit(pos))
+    }
+
+    /// The same for the block before the last change here that still stands, if there is one.
+    pub fn earlier_origin(&self, pos: IVec3) -> Option<Origin> {
+        Some(self.origin_of(self.state_before(self.standing_edit(pos)?)))
+    }
+
+    fn origin_of(&self, state: Option<usize>) -> Origin {
+        match state.map(|index| self.edits[index].growth) {
+            None => Origin::Land,
+            Some(Some(first)) => Origin::Growth(first),
+            Some(None) => Origin::Change,
+        }
     }
 
     /// The falling tree that begins with edit number `index`.
@@ -180,7 +246,7 @@ impl History {
     /// Adds an edit that takes back the last one in this position that still stands. `block` is
     /// what was there before it. The player gets back what it used up, and loses what it gave.
     pub fn revert(&mut self, pos: IVec3, block: Block) {
-        self.next_fall = None;
+        (self.next_fall, self.next_growth) = (None, None);
         if let Some(standing) = self.standing_edit(pos) {
             self.next_items = self.edits[standing].items.iter().map(|(item, change)| (*item, -change)).collect();
             self.push(pos, block, self.state_before(standing));
@@ -190,11 +256,6 @@ impl History {
     /// The last edit in a position that hasn't been taken back by a revert.
     pub fn standing_edit(&self, pos: IVec3) -> Option<usize> {
         self.edits[*self.latest.get(&pos)?].state
-    }
-
-    /// Whether the last change here that still stands replaced the original block.
-    pub fn is_first_change(&self, pos: IVec3) -> bool {
-        self.standing_edit(pos).is_some_and(|index| self.state_before(index).is_none())
     }
 
     fn state_before(&self, index: usize) -> Option<usize> {
@@ -224,18 +285,19 @@ impl History {
         let previous = self.latest.insert(pos, self.now);
         let is_blast = std::mem::take(&mut self.blast_is_next);
         let fall = self.next_fall.filter(|(first, fall)| self.now < first + fall.edits);
+        let growth = self.next_growth.filter(|(first, edits)| self.now < first + edits).map(|(first, _)| first);
         let items = std::mem::take(&mut self.next_items);
         for change in &items {
             self.inventory.add(*change);
         }
-        self.edits.push(Edit { pos, block, previous, is_blast, fall, state, items });
+        self.edits.push(Edit { pos, block, previous, is_blast, fall, growth, state, items });
         self.now += 1;
     }
 
     /// Goes back by one edit. Returns the position it changed and the block an earlier edit
     /// had put there, or `None` in its place if the block was still the original one.
     pub fn undo(&mut self) -> Option<(IVec3, Option<Block>)> {
-        self.next_fall = None;
+        (self.next_fall, self.next_growth) = (None, None);
         self.now = self.now.checked_sub(1)?;
         let Edit { pos, previous, .. } = self.edits[self.now];
         for (item, change) in &self.edits[self.now].items {
@@ -250,7 +312,7 @@ impl History {
 
     /// Goes forward by one edit and returns it.
     pub fn redo(&mut self) -> Option<(IVec3, Block)> {
-        self.next_fall = None;
+        (self.next_fall, self.next_growth) = (None, None);
         let edit = self.edits.get(self.now)?;
         let Edit { pos, block, .. } = *edit;
         for change in &edit.items {
@@ -313,6 +375,25 @@ mod tests {
         assert_eq!(history.fall_edits(1), 1..3);
         history.edit(B, Block::Stone);
         assert_eq!(history.fall_edits(1), 1..2);
+    }
+
+    #[test]
+    fn grown_trees_are_told_apart_from_other_blocks() {
+        use Event::*;
+        let events = [Edit(A, Block::Sapling), Grew(2), Edit(A, Block::Wood), Edit(B, Block::Leaves), Edit(A, Block::Air)];
+        let mut history = History::from_events(&events);
+        assert_eq!((history.origin(A), history.earlier_origin(A)), (Origin::Change, Some(Origin::Growth(1))));
+        assert_eq!((history.origin(B), history.earlier_origin(B)), (Origin::Growth(1), Some(Origin::Land)));
+        assert_eq!((history.origin(A + B), history.earlier_origin(A + B)), (Origin::Land, None));
+        assert_eq!((history.growth_before(4), history.growth_before(3)), (None, Some(1..3)));
+        assert_eq!((history.growth_at(1), history.growth_at(2)), (Some(1..3), None));
+        assert!(history.growths(IVec2::ZERO, IVec2::splat(3)).eq([(1, A)]));
+        assert_eq!(history.growths(IVec2::ZERO, IVec2::splat(2)).count(), 0);
+        for _ in 0..3 {
+            history.undo();
+        }
+        assert_eq!(history.growths(IVec2::ZERO, IVec2::splat(3)).count(), 0);
+        assert_eq!(history.growth_at(1), Some(1..3));
     }
 
     #[test]

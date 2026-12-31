@@ -7,14 +7,14 @@ use std::{
     str::FromStr,
 };
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 
 use crate::save::replace_file;
 
 /// Positions further out than this can't be right.
 const FURTHEST: f32 = 1e7;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Session {
     pub feet: Vec3,
     pub yaw: f32,
@@ -25,6 +25,8 @@ pub struct Session {
     pub unlimited: bool,
     /// Seconds since a sunrise.
     pub time_of_day: f32,
+    /// Where the saplings are, and their ages in seconds.
+    pub saplings: Vec<(IVec3, f32)>,
 }
 
 /// The file that goes with a save file: `seed-1.txt` has `seed-1-player.txt`.
@@ -56,13 +58,17 @@ impl Session {
         replace_file(path, &self.to_text())
     }
 
-    fn to_text(self) -> String {
-        let Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day } = self;
-        format!(
+    fn to_text(&self) -> String {
+        let Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day, saplings } = self;
+        let mut text = format!(
             "position {} {} {}\nlook {yaw} {pitch}\nflying {flying}\nslot {slot}\n\
              unlimited {unlimited}\ntime {time_of_day}\n",
             feet.x, feet.y, feet.z
-        )
+        );
+        for (pos, age) in saplings {
+            text += &format!("sapling {} {} {} {age}\n", pos.x, pos.y, pos.z);
+        }
+        text
     }
 
     fn parse(text: &str) -> Option<Self> {
@@ -75,7 +81,16 @@ impl Session {
         let feet = Vec3::new(x, y, z);
         let is_sensible = feet.abs().cmple(Vec3::splat(FURTHEST)).all()
             && [yaw, pitch, time_of_day].iter().all(|number: &f32| number.is_finite());
-        is_sensible.then_some(Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day })
+        // Without its line, a sapling only starts from the beginning.
+        let saplings = text.lines().filter_map(|line| {
+            let mut words = line.strip_prefix("sapling ")?.split_whitespace();
+            let mut number = || words.next()?.parse().ok();
+            let pos = IVec3::new(number()?, number()?, number()?);
+            let age: f32 = words.next()?.parse().ok()?;
+            age.is_finite().then_some((pos, age))
+        });
+        let saplings = saplings.collect();
+        is_sensible.then_some(Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day, saplings })
     }
 }
 
@@ -100,6 +115,7 @@ mod tests {
         slot: 6,
         unlimited: false,
         time_of_day: 123.456,
+        saplings: Vec::new(),
     };
 
     #[test]
@@ -110,7 +126,8 @@ mod tests {
         assert!(path.ends_with("seed-7-player.txt"));
         let before = Session::load(&path);
         SESSION.store(&path).unwrap();
-        let later = Session { slot: 2, ..SESSION };
+        let saplings = vec![(IVec3::new(-5, 66, 12), 45.678), (IVec3::new(0, 1, 2), 0.0)];
+        let later = Session { slot: 2, saplings, ..SESSION };
         later.store(&path).unwrap();
         let after = Session::load(&path);
         let files = fs::read_dir(&folder).unwrap().count();
@@ -128,5 +145,8 @@ mod tests {
             assert_eq!(Session::parse(&damaged), None, "{damaged}");
         }
         assert_eq!(Session::parse(""), None);
+        let odd_saplings = text + "sapling 1 2\nsapling 1 2 3 NaN\nsapling 1 2 3 4.5\n";
+        let expected = Session { saplings: vec![(IVec3::new(1, 2, 3), 4.5)], ..SESSION };
+        assert_eq!(Session::parse(&odd_saplings), Some(expected));
     }
 }
