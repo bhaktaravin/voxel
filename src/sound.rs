@@ -42,10 +42,14 @@ pub enum Effect {
     Bleat,
     /// A tree hitting the ground.
     Crash,
+    /// A door opening or closing.
+    Door,
+    /// Breaking glass.
+    Shatter,
 }
 
 impl Effect {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Boom,
         Self::Break,
         Self::Place,
@@ -55,6 +59,8 @@ impl Effect {
         Self::Splash,
         Self::Bleat,
         Self::Crash,
+        Self::Door,
+        Self::Shatter,
     ];
 
     /// Versions of the sound that differ a little, to be used in turn.
@@ -70,6 +76,8 @@ impl Effect {
             Self::Splash => make(3, splash),
             Self::Bleat => make(4, bleat),
             Self::Crash => make(2, crash),
+            Self::Door => make(3, door),
+            Self::Shatter => make(3, shatter),
         }
     }
 
@@ -411,6 +419,48 @@ fn crash(n: u32) -> Vec<f32> {
         let rustle = (hiss - rumble.next(hiss, 500.0)) * crackle * (-t * 5.0).exp() * 0.8;
         let fade_out = ((0.9 - t) / 0.1).min(1.0);
         (thump * (-t * 9.0).exp() + rustle) * (t / 0.004).min(1.0) * fade_out * 0.8
+    })
+}
+
+/// A short creak of the hinge, then a wooden knock.
+fn door(n: u32) -> Vec<f32> {
+    let differ = 1.0 + noise(500, n as usize) * 0.12;
+    let (mut phase, mut low) = (0.0, LowPass(0.0));
+    synthesize(0.38, |i, t| {
+        // The hinge sticks and slips, which makes a row of clicks.
+        phase += (150.0 + 90.0 * (t * 14.0).sin()) * differ / SAMPLE_RATE as f32;
+        let creak = low.next((phase.fract() * 2.0 - 1.0).powi(5), 1500.0) * 0.35;
+        let creak = creak * (t / 0.02).min(1.0) * ((0.2 - t) / 0.08).clamp(0.0, 1.0);
+        let since = t - 0.2;
+        let knock = if since < 0.0 {
+            0.0
+        } else {
+            let body = (TAU * 170.0 * differ * since).sin() + 0.5 * (TAU * 410.0 * differ * since).sin();
+            (body * 0.5 + noise(510 + n, i) * 0.12) * (since / 0.002).min(1.0) * (-since * 38.0).exp()
+        };
+        creak + knock
+    })
+}
+
+/// Many small, high notes that ring out one after the other.
+fn shatter(n: u32) -> Vec<f32> {
+    let shards: Vec<_> = (0..16)
+        .map(|k| {
+            let random = |m: usize| noise(520 + n, k * 3 + m) * 0.5 + 0.5;
+            (0.16 * random(0) * random(0), 2100.0 + 4200.0 * random(1), 0.4 + 0.6 * random(2))
+        })
+        .collect();
+    synthesize(0.5, |i, t| {
+        let ringing: f32 = shards
+            .iter()
+            .filter(|(start, ..)| t > *start)
+            .map(|(start, pitch, loudness)| {
+                let age = t - start;
+                (TAU * pitch * age).sin() * loudness * (age / 0.001).min(1.0) * (-age * 24.0).exp()
+            })
+            .sum();
+        let crack = noise(530 + n, i) * (t / 0.001).min(1.0) * (-t * 70.0).exp() * 0.35;
+        (ringing * 0.16 + crack).tanh()
     })
 }
 

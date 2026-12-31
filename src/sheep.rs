@@ -11,7 +11,7 @@ use crate::{
     blocklight::Glow,
     chunk::{Block, WIDTH},
     mesh::{self, Mesh},
-    player::{is_inside_blocks, sweep},
+    player::{is_inside_blocks, sweep, way_out_of_door},
     sound::{BLEAT_TIME, Effect},
     terrain::hash,
     textures::Texture,
@@ -185,7 +185,11 @@ impl Flock {
 
     /// Whether a sheep is where a block would go.
     pub fn is_in_the_way(&self, block: IVec3) -> bool {
-        let (low, high) = (block.as_vec3(), block.as_vec3() + 1.0);
+        self.touches(block.as_vec3(), block.as_vec3() + 1.0)
+    }
+
+    /// The same for a box with these opposite corners.
+    pub fn touches(&self, low: Vec3, high: Vec3) -> bool {
         self.sheep.iter().any(|sheep| {
             let (min, max) = sheep.pose.bounds();
             min.cmplt(high).all() && max.cmpgt(low).all()
@@ -420,6 +424,9 @@ impl Sheep {
 
     /// If blocks have appeared where it is, lifts it to the first free spot above.
     fn escape_blocks(&mut self, world: &World) {
+        if let Some(step) = way_out_of_door(world, self.pose.bounds()) {
+            self.pose.feet += step;
+        }
         while is_inside_blocks(world, self.pose.bounds()) {
             self.pose.feet.y = (self.pose.feet.y + 1e-3).floor() + 1.0;
             self.fall_velocity = 0.0;
@@ -492,6 +499,9 @@ fn look_ahead(world: &World, feet: Vec3, forward: Vec3) -> Ahead {
     let pos = (feet + forward * (HALF_WIDTH + 0.5) + Vec3::Y * 0.1).floor().as_ivec3();
     let above_head = feet.floor().as_ivec3() + IVec3::Y * 2;
     let block = |pos: IVec3| world.get(pos.x, pos.y, pos.z);
+    if matches!(block(pos), Block::Door(_)) {
+        return Ahead::Obstacle;
+    }
     if block(pos).is_solid() {
         let has_room = [pos + IVec3::Y, pos + IVec3::Y * 2, above_head].iter().all(|pos| !block(*pos).is_solid());
         return if has_room { Ahead::Step } else { Ahead::Obstacle };

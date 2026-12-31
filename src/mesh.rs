@@ -4,6 +4,7 @@ use glam::{IVec3, Quat, Vec3};
 use crate::{
     blocklight::{BlockLight, Glow, Light},
     chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
+    door::add_door,
     skylight::SkyLight,
     textures::{self, Texture},
     water,
@@ -78,6 +79,8 @@ pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
         Block::Sapling => Some(Texture::Leaves),
         // Only for the pieces of a broken one: whole torches aren't cubes.
         Block::Torch(_) => Some(Texture::WoodSide),
+        Block::Door(_) => Some(Texture::WoodEnd),
+        Block::Glass => Some(Texture::Glass),
         Block::Coal => Some(Texture::Coal),
         Block::Iron => Some(Texture::Iron),
         Block::Gold => Some(Texture::Gold),
@@ -217,8 +220,7 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> ChunkMesh
     let sky_light = SkyLight::new(world, (cx, cz), chunk);
     let block_light = BlockLight::new(world, (cx, cz), chunk);
     let (origin_x, origin_z) = (cx * WIDTH as i32, cz * DEPTH as i32);
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
+    let mut solid = Mesh::default();
     let mut water = (Vec::new(), Vec::new());
     for y in 0..HEIGHT {
         for z in 0..DEPTH {
@@ -227,9 +229,15 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> ChunkMesh
                 if block == Block::Sapling {
                     continue; // the garden draws it
                 }
+                let corner = IVec3::new(origin_x + x as i32, y as i32, origin_z + z as i32).as_vec3();
                 if let Block::Torch(facing) = block {
-                    let corner = IVec3::new(origin_x + x as i32, y as i32, origin_z + z as i32);
-                    add_torch(&mut vertices, &mut indices, corner.as_vec3(), facing);
+                    add_torch(&mut solid.0, &mut solid.1, corner, facing);
+                    continue;
+                }
+                if let Block::Door(door) = block {
+                    let here = IVec3::new(x as i32, y as i32, z as i32);
+                    let light = (sky_light.at(here.x, here.y, here.z), block_light.at_corner(here, Vec3::ZERO));
+                    add_door(&mut solid, corner, door, light);
                     continue;
                 }
                 let is_water = block == Block::Water;
@@ -248,12 +256,13 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> ChunkMesh
                     let neighbour = chunk
                         .try_get(nx, ny, nz)
                         .unwrap_or_else(|| world.get(origin_x + nx, ny, origin_z + nz));
-                    if neighbour.is_solid() || (is_water && neighbour == Block::Water) {
+                    let is_same = neighbour == block && matches!(block, Block::Water | Block::Glass);
+                    if neighbour.is_opaque() || is_same {
                         continue; // hidden behind the neighbour
                     }
                     let daylight = sky_light.at(nx, ny, nz);
                     let (vertices, indices) =
-                        if is_water { (&mut water.0, &mut water.1) } else { (&mut vertices, &mut indices) };
+                        if is_water { (&mut water.0, &mut water.1) } else { (&mut solid.0, &mut solid.1) };
                     let base = vertices.len() as u32;
                     for ([corner_x, corner_y, corner_z], uv) in face.corners.into_iter().zip(FACE_UVS) {
                         vertices.push(Vertex {
@@ -282,7 +291,7 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> ChunkMesh
             }
         }
     }
-    ChunkMesh { solid: (vertices, indices), water }
+    ChunkMesh { solid, water }
 }
 
 #[cfg(test)]
@@ -354,6 +363,18 @@ mod tests {
             chunk.set(holder.x as usize, holder.y as usize, holder.z as usize, Block::Stone);
             assert_eq!(face_count(&chunk), 12);
         }
+    }
+
+    #[test]
+    fn you_can_see_through_glass_and_past_doors() {
+        let mut chunk = Chunk::new();
+        chunk.set(5, 5, 5, Block::Glass);
+        chunk.set(6, 5, 5, Block::Glass);
+        assert_eq!(face_count(&chunk), 10);
+        chunk.set(7, 5, 5, Block::Stone);
+        assert_eq!(face_count(&chunk), 9 + 6); // the glass has none towards the stone
+        chunk.set(8, 5, 5, Block::Door(crate::door::Door::ITEM));
+        assert_eq!(face_count(&chunk), 9 + 6 + 6);
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod mesh;
 mod noises;
 mod player;
 mod daylight;
+mod door;
 mod debris;
 mod explosion;
 mod font;
@@ -44,11 +45,12 @@ use chunk::{Block, Facing};
 use glam::{IVec2, IVec3, Vec3};
 use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
+use door::{Door, door_at};
 use explosion::Explosion;
 use garden::{Garden, Passing};
 use ghost::{Ghost, Pose};
 use history::{Event, Fall, History, Reversal};
-use inventory::{Change, item};
+use inventory::{Change, loot};
 use loader::{ChunkLoader, Step};
 use menu::{Action, Menu};
 use noises::Footsteps;
@@ -68,7 +70,7 @@ use weather::Weather;
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
-    event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, Window, WindowId},
@@ -207,6 +209,8 @@ struct State {
     time_of_day: f32,
     /// The hotbar slot whose block the right mouse button places.
     selected: usize,
+    /// How far the mouse wheel has turned, in notches, until it counts as one.
+    scrolled: f32,
     /// Whether blocks can be placed without having any, and aren't collected either.
     unlimited: bool,
     /// What was last stored, and the seconds since.
@@ -310,6 +314,14 @@ impl ApplicationHandler for App {
                 MouseButton::Right if state.mouse_grabbed => place_block(state),
                 _ => {}
             },
+            WindowEvent::MouseWheel { delta, .. } if state.menu.is_none() => {
+                state.scrolled -= match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => lines,
+                    MouseScrollDelta::PixelDelta(distance) => distance.y as f32 / 40.0,
+                };
+                state.selected = hotbar::slot_beside(state.selected, state.scrolled.trunc() as i32);
+                state.scrolled = state.scrolled.fract();
+            }
             WindowEvent::Focused(false) => {
                 state.keys_down.clear();
                 if state.mouse_grabbed {
@@ -434,6 +446,7 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
             .as_ref()
             .map_or(START_TIME * DAY_LENGTH, |session| session.time_of_day.rem_euclid(DAY_LENGTH)),
         selected: session.as_ref().map_or(0, |session| session.slot.min(hotbar::BLOCKS.len() - 1)),
+        scrolled: 0.0,
         unlimited: session.as_ref().is_some_and(|session| session.unlimited),
         stored_session: session,
         session_age: 0.0,
@@ -743,18 +756,30 @@ fn start(event_loop: &ActiveEventLoop) -> Result<State, Trouble> {
     Ok(enter_world(seed, window, renderer, Sound::new(), settings))
 }
 
-/// Changes blocks on behalf of the player. Torches whose block is taken away fall off. `items`
+/// What goes along with the blocks at these positions when they are taken away: torches and doors
+/// they hold, and the other halves of doors. Not those that are among the positions.
+fn attached_to(world: &World, positions: &[IVec3]) -> Vec<IVec3> {
+    let mut found = Vec::new();
+    for pos in positions {
+        let other_half = |pos: IVec3| door_at(world, pos).map(|door| pos + door.step());
+        for thing in world.things_on(*pos) {
+            found.extend([Some(thing), other_half(thing)].into_iter().flatten());
+        }
+        found.extend(other_half(*pos).filter(|other| door_at(world, *other).is_some()));
+    }
+    let mut seen = HashSet::new();
+    found.retain(|pos| !positions.contains(pos) && seen.insert(*pos));
+    found
+}
+
+/// Changes blocks on behalf of the player. Torches and doors whose block is taken away fall off. `items`
 /// says what the player gains or uses up by replacing a block.
 fn set_blocks(state: &mut State, positions: &[IVec3], block: Block, items: impl Fn(Block) -> Vec<Change>) {
     let mut changed = HashSet::new(); // each chunk is redrawn once, however many edits it had
     let mut positions = positions.to_vec();
     if block == Block::Air {
         // Torches go first, so that going back in time they return after what holds them.
-        let torches: Vec<_> = positions
-            .iter()
-            .flat_map(|pos| state.world.things_on(*pos))
-            .filter(|torch| !positions.contains(torch))
-            .collect();
+        let torches = attached_to(&state.world, &positions);
         for torch in &torches {
             let look = state.world.get(torch.x, torch.y, torch.z);
             state.debris.shatter(*torch, look, Vec3::Y * 2.0, 3, 0.0);
@@ -823,9 +848,9 @@ fn fell_trees(state: &mut State, cuts: &[IVec3], away: Vec3, collects: bool) {
     for tree in timber::cut_trees(&state.world, &state.history, cuts) {
         let Some((foot, mut blocks)) = timber::loose_part(&mut state.world, &state.history, &tree) else { continue };
         // Torches on it fall off. They go first, so that going back in time they return last.
-        let torches: Vec<_> = blocks
-            .iter()
-            .flat_map(|(pos, _)| state.world.things_on(*pos))
+        let positions: Vec<_> = blocks.iter().map(|(pos, _)| *pos).collect();
+        let torches: Vec<_> = attached_to(&state.world, &positions)
+            .into_iter()
             .map(|pos| (pos, state.world.get(pos.x, pos.y, pos.z)))
             .collect();
         for (pos, torch) in &torches {
@@ -845,7 +870,7 @@ fn fell_trees(state: &mut State, cuts: &[IVec3], away: Vec3, collects: bool) {
             record(state, Event::Item(Block::Sapling, saplings));
         }
         set_blocks(state, &positions, Block::Air, |block| match block {
-            Block::Wood | Block::Torch(_) | Block::Sapling if collects => vec![(item(block), 1)],
+            Block::Wood | Block::Torch(_) | Block::Sapling | Block::Door(_) if collects => loot(block),
             _ => Vec::new(),
         });
         drop_tree(state, id, fall, blocks, 0.0);
@@ -1005,6 +1030,9 @@ fn open_bubble(state: &mut State) -> Option<Bubble> {
             let is_possible = !stuck.contains(&reversal.pos) && inventory.take_back(state.history.items(reversal.index));
             if !is_possible {
                 stuck.insert(reversal.pos);
+                if let Some(Block::Door(door)) = reversal.earlier {
+                    stuck.insert(reversal.pos + door.step());
+                }
             }
             is_possible
         })
@@ -1066,7 +1094,7 @@ fn update_bubble(state: &mut State, dt: f32) {
         }
         if bubble.age >= bubble.next_sound {
             bubble.next_sound = bubble.age + TRAVEL_SOUND_INTERVAL;
-            let effect = change_sound(reversal.block);
+            let effect = change_sound(reversal.block, *returning);
             let source = reversal.pos.as_vec3() + 0.5;
             state.sound.play_in_bubble(effect, source, &state.camera, f32::INFINITY);
         }
@@ -1081,11 +1109,13 @@ fn update_bubble(state: &mut State, dt: f32) {
     state.bubble = Some(bubble);
 }
 
-/// What it sounds like when something turns into this block.
-fn change_sound(block: Block) -> Effect {
-    match block {
-        Block::Air => Effect::Break,
-        Block::Water => Effect::Splash,
+/// What it sounds like when a block turns into another.
+fn change_sound(block: Block, before: Block) -> Effect {
+    match (block, before) {
+        (Block::Air, Block::Glass) => Effect::Shatter,
+        (Block::Air, _) => Effect::Break,
+        (Block::Water, _) => Effect::Splash,
+        (Block::Door(_), Block::Door(_)) => Effect::Door,
         _ => Effect::Place,
     }
 }
@@ -1247,7 +1277,8 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
         }
         if state.travel_time >= state.next_travel_sound {
             state.next_travel_sound = state.travel_time + TRAVEL_SOUND_INTERVAL;
-            let effect = change_sound(state.history.edit_at(index).1);
+            let (_, to, from) = state.history.edit_at(index);
+            let effect = change_sound(to, from.unwrap_or(Block::Air));
             // Backwards, it starts from its end.
             let age = if back { f32::INFINITY } else { 0.0 };
             state.sound.play(effect, pos.as_vec3() + 0.5, &state.camera, age);
@@ -1259,6 +1290,13 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
         }
         changed.extend(state.world.set(pos, block));
         record(state, event);
+        // The halves of a door move together.
+        let now = state.history.past().len();
+        let next = if back { now.checked_sub(1) } else { state.history.has_future().then_some(now) };
+        let next_pos = next.map(|index| state.history.edit_at(index).0);
+        if next_pos.is_some_and(|next| (next - pos).abs() == IVec3::Y) && door::is_halved(&state.world, pos) {
+            state.pending_edits += 1.0;
+        }
     }
     redraw_chunks(state, changed);
     state.player.escape_blocks(&state.world);
@@ -1270,10 +1308,16 @@ fn break_block(state: &mut State) {
         let block = state.world.get(hit.block.x, hit.block.y, hit.block.z);
         state.ghost.reach_out();
         state.debris.shatter(hit.block, block, Vec3::Y * 2.0, 6, 0.0);
-        state.sound.play(Effect::Break, hit.block.as_vec3() + 0.5, &state.camera, 0.0);
+        state.sound.play(change_sound(Block::Air, block), hit.block.as_vec3() + 0.5, &state.camera, 0.0);
         let collects = !state.unlimited;
-        set_blocks(state, &[hit.block], Block::Air, |broken| match collects {
-            true => vec![(item(broken), 1)],
+        let mut positions = vec![hit.block];
+        if let Block::Door(door) = block {
+            positions.push(hit.block + door.step());
+            positions.retain(|pos| door_at(&state.world, *pos).is_some());
+            positions.sort_by_key(|pos| pos.y);
+        }
+        set_blocks(state, &positions, Block::Air, |broken| match collects {
+            true => loot(broken),
             false => Vec::new(),
         });
         fell_trees(state, &[hit.block], state.player.feet, collects);
@@ -1281,8 +1325,38 @@ fn break_block(state: &mut State) {
     }
 }
 
+/// Whether the player or a sheep is where this block would go.
+fn is_occupied(state: &State, pos: IVec3, block: Block) -> bool {
+    block.body().is_some_and(|(low, high)| {
+        let (low, high) = (pos.as_vec3() + low, pos.as_vec3() + high);
+        state.player.touches(low, high) || state.flock.touches(low, high)
+    })
+}
+
+/// Opens or closes the door at a position, unless someone is in the way.
+fn use_door(state: &mut State, pos: IVec3, door: Door) {
+    let halves = [(pos, door), (pos + door.step(), door.other_half())];
+    let mut halves: Vec<_> = halves
+        .into_iter()
+        .filter(|(pos, _)| door_at(&state.world, *pos).is_some())
+        .map(|(pos, half)| (pos, Block::Door(Door { is_open: !door.is_open, ..half })))
+        .collect();
+    if halves.iter().any(|(pos, half)| is_occupied(state, *pos, *half)) {
+        return;
+    }
+    halves.sort_by_key(|(pos, _)| pos.y);
+    state.ghost.reach_out();
+    state.sound.play(Effect::Door, pos.as_vec3() + 0.5, &state.camera, 0.0);
+    for (pos, half) in halves {
+        set_blocks(state, &[pos], half, |_| Vec::new());
+    }
+}
+
 fn place_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
+        if let Some(door) = door_at(&state.world, hit.block) {
+            return use_door(state, hit.block, door);
+        }
         let target = hit.block + hit.normal;
         let holder = state.world.get(hit.block.x, hit.block.y, hit.block.z);
         let replaced = state.world.get(target.x, target.y, target.z);
@@ -1290,7 +1364,16 @@ fn place_block(state: &mut State) {
             return; // nothing goes on a torch, or in its place
         }
         let block = match hotbar::BLOCKS[state.selected] {
-            Block::Torch(_) | Block::Sapling if replaced == Block::Water => return,
+            Block::Torch(_) | Block::Sapling | Block::Door(_) if replaced == Block::Water => return,
+            // It needs a floor, and room for both halves.
+            Block::Door(_) => {
+                let above = target + IVec3::Y;
+                let has_room = is_valid_height(above.y) && state.world.get(above.x, above.y, above.z) == Block::Air;
+                if hit.normal != IVec3::Y || !has_room {
+                    return;
+                }
+                Block::Door(Door { facing: door::facing_from_yaw(state.camera.yaw), ..Door::ITEM })
+            }
             Block::Sapling if hit.normal != IVec3::Y || !matches!(holder, Block::Grass | Block::Dirt) => return,
             Block::Torch(_) => match Facing::from_direction(hit.normal) {
                 Some(facing) => Block::Torch(facing),
@@ -1301,10 +1384,17 @@ fn place_block(state: &mut State) {
         let cost = if state.unlimited { Some(Vec::new()) } else { state.history.inventory().cost(block) };
         let Some(cost) = cost else { return };
         // Don't place blocks inside the player or a sheep. Torches and saplings aren't in the way.
-        if !block.is_solid() || !(state.player.overlaps(target) || state.flock.is_in_the_way(target)) {
+        let halves = match block {
+            Block::Door(door) => vec![(target, block), (target + IVec3::Y, Block::Door(door.other_half()))],
+            _ => vec![(target, block)],
+        };
+        if !halves.iter().any(|(pos, half)| is_occupied(state, *pos, *half)) {
             state.ghost.reach_out();
             state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
-            set_blocks(state, &[target], block, |_| cost.clone());
+            let last = halves.len() - 1; // which is what it costs something for
+            for (i, (pos, half)) in halves.into_iter().enumerate() {
+                set_blocks(state, &[pos], half, |_| if i == last { cost.clone() } else { Vec::new() });
+            }
         }
     }
 }

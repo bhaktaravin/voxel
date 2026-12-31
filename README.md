@@ -26,10 +26,12 @@ explosions, and a key that rewinds time.
   up what is close to you.
 - **Torches** to light up caves and houses. They stand on the floor or hang on walls, and
   their light goes around corners but not through walls.
+- **Houses** with glass that lets light in and keeps rain out, and doors that open and close with a
+  right click. Opening a door is part of the timeline too.
 - **Ores** hidden in the stone: coal and iron, gold further down, and crystals that light up
   the deepest caves.
 - **Collecting blocks.** You keep the blocks you break and build with what you have. When you
-  are out of torches, coal turns into four of them. Blocks destroyed by explosions are gone, and
+  are out of torches, coal turns into four of them. Glass is made from stone, and a door from two wood. Blocks destroyed by explosions are gone, and
   rewinding takes back what you collected. Press C to build without limits instead.
 - **Falling trees.** Cut the trunk and the tree topples over, away from you, and you get its wood.
   When you rewind, it stands up again. Wood you placed yourself stays where it is.
@@ -85,8 +87,9 @@ and this list. Switching to another window does the same.
 | Left Ctrl | Move faster |
 | F | Switch between walking and flying |
 | Left click | Break a block |
-| Right click | Place the selected block |
-| 1 – 9, 0, - | Select stone, dirt, grass, wood, leaves, torches, crystal, coal, iron, gold or saplings |
+| Right click | Place the selected block, or open and close a door |
+| Mouse wheel | Select the next or previous block |
+| 1 – 9, 0, -, =, Backspace | Select stone, dirt, grass, wood, leaves, torches, crystal, coal, iron, gold, saplings, glass or doors |
 | C | Switch between collecting blocks and unlimited building |
 | E | Set off an explosion where you are looking |
 | R (hold) | Rewind time |
@@ -139,6 +142,7 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `world.rs`, `chunk.rs` | Stores blocks in chunks of 16 × 256 × 16, and finds the block you point at |
 | `terrain.rs`, `caves.rs`, `ores.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
 | `loader.rs` | Loads chunks around you, nearest first, a little each frame |
+| `door.rs` | How doors look, stand and swing |
 | `water.rs` | Decides which holes water pours into |
 | `mesh.rs` | Turns chunks into triangles, leaving out faces nobody can see |
 | `skylight.rs` | Works out how much daylight reaches under roofs and into caves |

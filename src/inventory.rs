@@ -1,9 +1,20 @@
 //! What the player has collected.
 
-use crate::chunk::{Block, Facing};
+use crate::{
+    chunk::{Block, Facing},
+    door::Door,
+};
 
-/// How many torches one coal makes.
-pub const TORCHES_PER_COAL: i32 = 4;
+/// What a block is made from when there are none left, as the material, how many of it that takes,
+/// and how many it makes.
+fn recipe(block: Block) -> Option<(Block, i32, i32)> {
+    match block {
+        Block::Torch(_) => Some((Block::Coal, 1, 4)),
+        Block::Glass => Some((Block::Stone, 1, 1)),
+        Block::Door(_) => Some((Block::Wood, 2, 1)),
+        _ => None,
+    }
+}
 
 /// An item and by how much its number changes.
 pub type Change = (Block, i32);
@@ -12,11 +23,20 @@ pub type Change = (Block, i32);
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Inventory(Vec<Change>);
 
-/// The item a block turns into when it is collected: torches lose their direction.
+/// The item a block turns into when it is collected: torches and doors lose their direction.
 pub fn item(block: Block) -> Block {
     match block {
         Block::Torch(_) => Block::Torch(Facing::Up),
+        Block::Door(_) => Block::Door(Door::ITEM),
         block => block,
+    }
+}
+
+/// What the player gets for breaking a block. A door has two halves but is one item.
+pub fn loot(block: Block) -> Vec<Change> {
+    match block {
+        Block::Door(door) if !door.is_upper => Vec::new(),
+        block => vec![(item(block), 1)],
     }
 }
 
@@ -46,21 +66,22 @@ impl Inventory {
         is_possible
     }
 
-    /// How many of a block could be placed, including torches still to be made from coal.
+    /// How many of a block could be placed, including those still to be made.
     pub fn available(&self, block: Block) -> i32 {
-        let from_coal = if block.is_torch() { self.count(Block::Coal).max(0) * TORCHES_PER_COAL } else { 0 };
-        self.count(block).max(0) + from_coal
+        let still_to_be_made =
+            recipe(block).map_or(0, |(material, takes, makes)| self.count(material).max(0) / takes * makes);
+        self.count(block).max(0) + still_to_be_made
     }
 
     /// What placing a block costs, or `None` if the player has none.
     pub fn cost(&self, block: Block) -> Option<Vec<Change>> {
         if self.count(block) > 0 {
-            Some(vec![(item(block), -1)])
-        } else if self.available(block) > 0 {
-            Some(vec![(Block::Coal, -1), (item(block), TORCHES_PER_COAL - 1)])
-        } else {
-            None
+            return Some(vec![(item(block), -1)]);
         }
+        let (material, takes, makes) = recipe(block).filter(|_| self.available(block) > 0)?;
+        let mut changes = vec![(material, -takes), (item(block), makes - 1)];
+        changes.retain(|(_, change)| *change != 0);
+        Some(changes)
     }
 }
 
@@ -82,6 +103,18 @@ mod tests {
         }
         assert_eq!(inventory.count(Block::Coal), 0);
         assert_eq!(inventory.cost(torch), None);
+    }
+
+    #[test]
+    fn doors_take_two_wood_and_come_back_whole() {
+        let door = Block::Door(Door { is_open: true, ..Door::ITEM });
+        let mut inventory = Inventory::default();
+        inventory.add((Block::Wood, 1));
+        assert_eq!((inventory.available(door), inventory.cost(door)), (0, None));
+        inventory.add((Block::Wood, 2));
+        assert_eq!((inventory.available(door), inventory.cost(door)), (1, Some(vec![(Block::Wood, -2)])));
+        let halves = [Door::ITEM, Door::ITEM.other_half()].map(|half| loot(Block::Door(half)));
+        assert_eq!(halves.concat(), [(Block::Door(Door::ITEM), 1)]);
     }
 
     #[test]

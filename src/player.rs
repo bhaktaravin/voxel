@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use glam::{IVec3, Vec3};
 use winit::keyboard::KeyCode;
 
-use crate::world::World;
+use crate::{chunk::Block, world::World};
 
 const HALF_WIDTH: f32 = 0.3;
 const HEIGHT: f32 = 1.8;
@@ -64,9 +64,13 @@ impl Player {
 
     /// Whether the body occupies any part of this block.
     pub fn overlaps(&self, block: IVec3) -> bool {
+        self.touches(block.as_vec3(), block.as_vec3() + 1.0)
+    }
+
+    /// The same for a box with these opposite corners.
+    pub fn touches(&self, low: Vec3, high: Vec3) -> bool {
         let (min, max) = self.bounds();
-        let block = block.as_vec3();
-        (min + EPSILON).cmplt(block + 1.0).all() && (max - EPSILON).cmpgt(block).all()
+        (min + EPSILON).cmplt(high).all() && (max - EPSILON).cmpgt(low).all()
     }
 
     /// Throws the body away from a blast, harder the closer it is, up to `range` blocks away.
@@ -82,8 +86,12 @@ impl Player {
         }
     }
 
-    /// If blocks have appeared where the body is, lifts it to the first free spot above.
+    /// If blocks have appeared where the body is, lifts it to the first free spot above. A door
+    /// only pushes it aside.
     pub fn escape_blocks(&mut self, world: &World) {
+        if let Some(step) = way_out_of_door(world, self.bounds()) {
+            self.feet += step;
+        }
         while is_inside_blocks(world, self.bounds()) {
             self.feet.y = (self.feet.y + EPSILON).floor() + 1.0;
             self.fall_velocity = 0.0;
@@ -169,43 +177,92 @@ impl Player {
     }
 }
 
-/// Whether a body with these bounds overlaps any solid block.
-pub fn is_inside_blocks(world: &World, (min, max): (Vec3, Vec3)) -> bool {
-    let first = (min + EPSILON).floor().as_ivec3();
-    let last = (max - EPSILON).floor().as_ivec3();
+/// Whether a body with these bounds overlaps any block it can't walk through.
+pub fn is_inside_blocks(world: &World, bounds: (Vec3, Vec3)) -> bool {
+    overlaps_any(world, bounds, |_| true)
+}
+
+fn overlaps_any(world: &World, (min, max): (Vec3, Vec3), matters: impl Fn(Block) -> bool) -> bool {
+    let (min, max) = (min + EPSILON, max - EPSILON);
+    let (first, last) = (min.floor().as_ivec3(), max.floor().as_ivec3());
     (first.x..=last.x).any(|x| {
-        (first.y..=last.y).any(|y| (first.z..=last.z).any(|z| world.get(x, y, z).is_solid()))
+        (first.y..=last.y).any(|y| {
+            (first.z..=last.z).any(|z| {
+                let block = world.get(x, y, z);
+                let corner = Vec3::new(x as f32, y as f32, z as f32);
+                matters(block)
+                    && block.body().is_some_and(|(low, high)| {
+                        min.cmplt(corner + high).all() && max.cmpgt(corner + low).all()
+                    })
+            })
+        })
     })
 }
 
-/// How much of `amount` a body with these bounds can move along `axis` before touching a solid block.
+/// How far to step sideways to get out of a door that closed on a body with these bounds, if
+/// that is all that is in the way.
+pub fn way_out_of_door(world: &World, (min, max): (Vec3, Vec3)) -> Option<Vec3> {
+    if overlaps_any(world, (min, max), Block::is_solid) || !is_inside_blocks(world, (min, max)) {
+        return None;
+    }
+    let steps = (1..=12).flat_map(|n| [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].map(|side| side * n as f32 * 0.1));
+    steps.into_iter().find(|step| !is_inside_blocks(world, (min + *step, max + *step)))
+}
+
+/// How much of `amount` a body with these bounds can move along `axis` before touching a block.
 /// Checks every layer of blocks on the way, so no speed is fast enough to skip through one.
 pub fn sweep(world: &World, (min, max): (Vec3, Vec3), axis: usize, amount: f32) -> f32 {
     // Blocks the body spans; `last` is inclusive.
     let first = (min + EPSILON).floor().as_ivec3();
     let last = (max - EPSILON).floor().as_ivec3();
-    let layer_is_solid = |layer: i32| {
+    // The nearest side in a layer that the body would run into, along the axis.
+    let nearest_in = |layer: i32| {
         let (mut from, mut to) = (first, last);
         from[axis] = layer;
         to[axis] = layer;
-        (from.x..=to.x).any(|x| {
-            (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| world.get(x, y, z).is_solid()))
-        })
+        let mut nearest: Option<f32> = None;
+        for x in from.x..=to.x {
+            for y in from.y..=to.y {
+                for z in from.z..=to.z {
+                    let Some((low, high)) = world.get(x, y, z).body() else { continue };
+                    let corner = Vec3::new(x as f32, y as f32, z as f32);
+                    let (low, high) = (corner + low, corner + high);
+                    let is_beside = |other: usize| {
+                        other != axis && (min[other] + EPSILON >= high[other] || max[other] - EPSILON <= low[other])
+                    };
+                    let is_behind = match amount > 0.0 {
+                        true => low[axis] < max[axis] - EPSILON,
+                        false => high[axis] > min[axis] + EPSILON,
+                    };
+                    if is_behind || (0..3).any(is_beside) {
+                        continue;
+                    }
+                    nearest = Some(match (nearest, amount > 0.0) {
+                        (None, true) => low[axis],
+                        (None, false) => high[axis],
+                        (Some(other), true) => other.min(low[axis]),
+                        (Some(other), false) => other.max(high[axis]),
+                    });
+                }
+            }
+        }
+        nearest
     };
 
+    // Starts with the layer the body is in, which can have a door in front of it.
     if amount > 0.0 {
-        let mut layer = last[axis] + 1;
+        let mut layer = last[axis];
         while (layer as f32) < max[axis] + amount {
-            if layer_is_solid(layer) {
-                return (layer as f32 - max[axis]).max(0.0);
+            if let Some(side) = nearest_in(layer) {
+                return amount.min((side - max[axis]).max(0.0));
             }
             layer += 1;
         }
     } else if amount < 0.0 {
-        let mut layer = first[axis] - 1;
+        let mut layer = first[axis];
         while (layer + 1) as f32 > min[axis] + amount {
-            if layer_is_solid(layer) {
-                return ((layer + 1) as f32 - min[axis]).min(0.0);
+            if let Some(side) = nearest_in(layer) {
+                return amount.max((side - min[axis]).min(0.0));
             }
             layer -= 1;
         }
@@ -216,7 +273,7 @@ pub fn sweep(world: &World, (min, max): (Vec3, Vec3), axis: usize, amount: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::Block;
+    use crate::door::Door;
 
     const DT: f32 = 1.0 / 60.0;
 
@@ -264,6 +321,42 @@ mod tests {
         run(&mut player, &world, &[KeyCode::KeyW, KeyCode::KeyD], DT, 3.0);
         assert_near(player.feet.z, -4.0 + HALF_WIDTH);
         assert_near(player.feet.x, 3.0 * WALK_SPEED / 2f32.sqrt());
+    }
+
+    #[test]
+    fn doors_let_you_through_only_while_open() {
+        for is_open in [false, true] {
+            let mut world = floor();
+            let door = Door { is_open, ..Door::ITEM }; // faces north, so its closed side is at z = -4
+            for x in -16..16 {
+                for y in 10..12 {
+                    world.set(IVec3::new(x, y, -5), Block::Stone);
+                }
+            }
+            world.set(IVec3::new(0, 10, -5), Block::Door(door));
+            world.set(IVec3::new(0, 11, -5), Block::Door(door.other_half()));
+            let mut player = Player::new(Vec3::new(0.6, 10.0, 0.0));
+            run(&mut player, &world, &[KeyCode::KeyW], DT, 2.0);
+            assert_near(player.feet.z, if is_open { -2.0 * WALK_SPEED } else { -4.0 + HALF_WIDTH });
+            // From the other side, and from within the doorway up to the thin door.
+            let mut player = Player::new(Vec3::new(0.6, 10.0, -8.0));
+            run(&mut player, &world, &[KeyCode::KeyS], DT, 1.5);
+            assert_near(player.feet.z, if is_open { -8.0 + 1.5 * WALK_SPEED } else { -4.0 - 3.0 / 16.0 - HALF_WIDTH });
+        }
+    }
+
+    #[test]
+    fn a_closing_door_pushes_you_aside_and_not_onto_the_roof() {
+        let mut world = floor();
+        world.set(IVec3::new(0, 10, 0), Block::Door(Door::ITEM));
+        world.set(IVec3::new(0, 11, 0), Block::Door(Door::ITEM.other_half()));
+        let mut player = Player::new(Vec3::new(0.5, 10.0, 0.9));
+        player.escape_blocks(&world);
+        assert_eq!(player.feet.y, 10.0);
+        let feet = player.feet;
+        player.escape_blocks(&world); // nothing is in the way any more
+        assert_eq!(player.feet, feet);
+        assert!(!is_inside_blocks(&world, player.bounds()) && player.feet.distance(Vec3::new(0.5, 10.0, 0.9)) < 0.6);
     }
 
     #[test]

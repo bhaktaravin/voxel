@@ -4,13 +4,14 @@ use winit::keyboard::KeyCode;
 
 use crate::{
     chunk::{Block, Facing},
+    door::Door,
     mesh::face_texture,
     textures::Texture,
     ui::{Canvas, Color, Rect, UiVertex, WHITE},
 };
 
 /// The blocks you can place, from left to right. Torches turn to suit where they are put.
-pub const BLOCKS: [Block; 11] = [
+pub const BLOCKS: [Block; 13] = [
     Block::Stone,
     Block::Dirt,
     Block::Grass,
@@ -22,6 +23,8 @@ pub const BLOCKS: [Block; 11] = [
     Block::Iron,
     Block::Gold,
     Block::Sapling,
+    Block::Glass,
+    Block::Door(Door::ITEM),
 ];
 
 /// The most quads a number needs: one behind it, and one for each pixel of its digits.
@@ -71,8 +74,15 @@ pub fn slot_for_key(key: KeyCode) -> Option<usize> {
         KeyCode::Digit9,
         KeyCode::Digit0,
         KeyCode::Minus,
+        KeyCode::Equal,
+        KeyCode::Backspace,
     ];
     keys.iter().position(|digit| *digit == key).filter(|slot| *slot < BLOCKS.len())
+}
+
+/// The slot a number of steps to the right of another, going round at the ends.
+pub fn slot_beside(slot: usize, steps: i32) -> usize {
+    (slot as i32 + steps).rem_euclid(BLOCKS.len() as i32) as usize
 }
 
 /// Builds the hotbar for a screen of this size in pixels.
@@ -95,6 +105,8 @@ pub fn vertices(selected: usize, counts: Counts, screen: (u32, u32)) -> Vec<UiVe
         let (image, part) = match block {
             Block::Torch(_) => (Some(Texture::Torch), TORCH_PART),
             Block::Sapling => (Some(Texture::Sapling), WHOLE),
+            Block::Glass => (Some(Texture::GlassIcon), WHOLE),
+            Block::Door(_) => (Some(Texture::DoorIcon), WHOLE),
             _ => (face_texture(block, [0, 0, 1]), WHOLE),
         };
         let icon = slot - margin * 2;
@@ -159,7 +171,8 @@ mod tests {
         assert!(icons.iter().all(|texture| *texture != NO_TEXTURE));
         assert_eq!(slot_for_key(KeyCode::Digit1), Some(0));
         assert_eq!(slot_for_key(KeyCode::Digit0), Some(9));
-        assert_eq!(slot_for_key(KeyCode::Minus), Some(BLOCKS.len() - 1));
+        assert_eq!(slot_for_key(KeyCode::Backspace), Some(BLOCKS.len() - 1));
         assert_eq!(slot_for_key(KeyCode::KeyW), None);
+        assert_eq!((slot_beside(0, -1), slot_beside(BLOCKS.len() - 1, 2), slot_beside(3, 1)), (BLOCKS.len() - 1, 1, 4));
     }
 }

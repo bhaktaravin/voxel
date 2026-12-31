@@ -3,6 +3,7 @@ use glam::{IVec2, IVec3, Vec3};
 use crate::{
     blocklight::Light,
     caves::Caves,
+    door::Door,
     ores,
     terrain::{Terrain, WATER_LEVEL},
     trees,
@@ -23,6 +24,9 @@ pub enum Block {
     Crystal,
     Water,
     Sapling,
+    Glass,
+    /// Half of one.
+    Door(Door),
 }
 
 /// Which way a torch points, away from the block that holds it.
@@ -63,6 +67,8 @@ pub struct Chunk {
     blocks: Vec<Block>,
     /// For every column, one above the highest block that keeps daylight out.
     heights: Vec<u16>,
+    /// The same for blocks that keep rain out.
+    covers: Vec<u16>,
     /// Where the blocks that give off light are, within the chunk.
     lights: Vec<IVec3>,
 }
@@ -70,12 +76,33 @@ pub struct Chunk {
 impl Block {
     /// Whether light can't pass.
     pub fn blocks_light(self) -> bool {
-        !matches!(self, Block::Air | Block::Leaves | Block::Torch(_) | Block::Water | Block::Sapling)
+        !matches!(
+            self,
+            Block::Air | Block::Leaves | Block::Torch(_) | Block::Water | Block::Sapling | Block::Glass | Block::Door(_)
+        )
     }
 
-    /// Whether it fills its whole space, so you can stand on it and can't see past it.
+    /// Whether rain and snow can't pass.
+    pub fn blocks_rain(self) -> bool {
+        !matches!(self, Block::Air | Block::Torch(_) | Block::Sapling)
+    }
+
+    /// Whether the sides of its neighbours can't be seen through it.
+    pub fn is_opaque(self) -> bool {
+        self.is_solid() && self != Block::Glass
+    }
+
+    /// The part of its space that nobody can walk through, as two opposite corners.
+    pub fn body(self) -> Option<(Vec3, Vec3)> {
+        match self {
+            Block::Door(door) => Some(door.bounds()),
+            block => block.is_solid().then_some((Vec3::ZERO, Vec3::ONE)),
+        }
+    }
+
+    /// Whether it fills its whole space, so you can stand on it and put things on it.
     pub fn is_solid(self) -> bool {
-        !matches!(self, Block::Air | Block::Torch(_) | Block::Water | Block::Sapling)
+        !matches!(self, Block::Air | Block::Torch(_) | Block::Water | Block::Sapling | Block::Door(_))
     }
 
     /// Whether other blocks can be put in its place.
@@ -92,10 +119,6 @@ impl Block {
         }
     }
 
-    pub fn is_torch(self) -> bool {
-        matches!(self, Block::Torch(_))
-    }
-
     /// The part of its space that can be pointed at, as two opposite corners. A little larger
     /// than the block looks if it is thin.
     pub fn outline(self) -> Option<(Vec3, Vec3)> {
@@ -107,6 +130,7 @@ impl Block {
                 let centre = Vec3::new(0.5, height, 0.5) - lean * 0.3;
                 Some((centre - Vec3::new(0.2, 0.0, 0.2), centre + Vec3::new(0.2, 0.7, 0.2)))
             }
+            Block::Door(door) => Some(door.bounds()),
             Block::Sapling => Some((Vec3::new(0.2, 0.0, 0.2), Vec3::new(0.8, 0.8, 0.8))),
             _ => Some((Vec3::ZERO, Vec3::ONE)),
         }
@@ -118,6 +142,7 @@ impl Chunk {
         Self {
             blocks: vec![Block::Air; WIDTH * HEIGHT * DEPTH],
             heights: vec![0; WIDTH * DEPTH],
+            covers: vec![0; WIDTH * DEPTH],
             lights: Vec::new(),
         }
     }
@@ -200,12 +225,20 @@ impl Chunk {
                 self.lights.retain(|light| *light != pos);
             }
         }
-        let height = self.height(x, z) as usize;
-        if block.blocks_light() {
-            self.heights[x + z * WIDTH] = height.max(y + 1) as u16;
-        } else if y + 1 == height {
-            let below = (0..y).rev().find(|y| self.get(x, *y, z).blocks_light());
-            self.heights[x + z * WIDTH] = below.map_or(0, |y| y as u16 + 1);
+        let column = x + z * WIDTH;
+        self.heights[column] = self.new_height(self.heights[column], (x, y, z), Block::blocks_light);
+        self.covers[column] = self.new_height(self.covers[column], (x, y, z), Block::blocks_rain);
+    }
+
+    /// One above the highest block in a column that `counts`, after a change at this position.
+    /// `height` is what it was before.
+    fn new_height(&self, height: u16, (x, y, z): (usize, usize, usize), counts: fn(Block) -> bool) -> u16 {
+        if counts(self.get(x, y, z)) {
+            height.max(y as u16 + 1)
+        } else if y as u16 + 1 == height {
+            (0..y).rev().find(|y| counts(self.get(x, *y, z))).map_or(0, |y| y as u16 + 1)
+        } else {
+            height
         }
     }
 
@@ -220,6 +253,11 @@ impl Chunk {
     /// One above the highest block in a column that keeps daylight out, or 0.
     pub fn height(&self, x: usize, z: usize) -> u16 {
         self.heights[x + z * WIDTH]
+    }
+
+    /// One above the highest block in a column that keeps rain out, or 0.
+    pub fn cover(&self, x: usize, z: usize) -> u16 {
+        self.covers[x + z * WIDTH]
     }
 }
 
@@ -252,6 +290,11 @@ mod tests {
             chunk.set(1, y, 2, block);
             assert_eq!(chunk.height(1, 2), height, "after {block:?} at {y}");
         }
+        // Glass lets light in, but no rain.
+        chunk.set(1, 20, 2, Block::Glass);
+        assert_eq!((chunk.height(1, 2), chunk.cover(1, 2)), (0, 21));
+        chunk.set(1, 20, 2, Block::Air);
+        assert_eq!(chunk.cover(1, 2), 10);
     }
 
     #[test]

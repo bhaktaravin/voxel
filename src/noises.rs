@@ -78,14 +78,14 @@ fn ground(world: &World, feet: Vec3) -> Block {
         .into_iter()
         .map(|(x, z)| (feet + Vec3::new(x, -0.1, z)).floor().as_ivec3())
         .map(|pos: IVec3| world.get(pos.x, pos.y, pos.z))
-        .find(|block| block.is_solid())
+        .find(|block| block.body().is_some())
         .unwrap_or(Block::Dirt)
 }
 
 fn step_on(block: Block) -> Effect {
     match block {
         Block::Grass | Block::Dirt | Block::Leaves => Effect::StepSoft,
-        Block::Wood => Effect::StepWood,
+        Block::Wood | Block::Door(_) => Effect::StepWood,
         _ => Effect::StepHard,
     }
 }

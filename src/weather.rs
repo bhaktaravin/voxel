@@ -7,7 +7,7 @@ use crate::{
     chunk::Block,
     daylight::Sky,
     mesh::{Mesh, Vertex},
-    terrain::{WATER_LEVEL, hash, smoothstep},
+    terrain::{hash, smoothstep},
     textures::Texture,
     water,
     world::World,
@@ -195,16 +195,9 @@ impl Weather {
 /// How high up drops are stopped, by the ground, a roof, leaves or water. `None` where nothing is
 /// loaded.
 fn surface(world: &World, x: i32, z: i32) -> Option<f32> {
-    /// No tree reaches higher than this above the ground.
-    const TREE: i32 = 12;
-    let ground = world.height(x, z)? as i32;
-    let highest = (ground + TREE).max(WATER_LEVEL as i32);
-    let covered = (ground..=highest).rev().find_map(|y| match world.get(x, y, z) {
-        Block::Leaves => Some(y as f32 + 1.0),
-        Block::Water => Some(y as f32 + water::SURFACE),
-        _ => None,
-    });
-    Some(covered.unwrap_or(ground as f32))
+    let cover = world.cover(x, z)? as f32;
+    let is_water = world.get(x, cover as i32 - 1, z) == Block::Water;
+    Some(if is_water { cover - 1.0 + water::SURFACE } else { cover })
 }
 
 #[cfg(test)]
@@ -271,6 +264,10 @@ mod tests {
         assert_eq!(found.iter().filter(is_under).count(), 0);
         world.set(IVec3::new(9, 20, 9), Block::Leaves);
         assert_eq!(surface(&world, 9, 9), Some(21.0));
+        world.set(IVec3::new(9, 60, 9), Block::Glass);
+        assert_eq!(surface(&world, 9, 9), Some(61.0));
+        world.set(IVec3::new(8, 7, 9), Block::Water);
+        assert_eq!(surface(&world, 8, 9), Some(7.0 + water::SURFACE));
     }
 
     #[test]

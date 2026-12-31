@@ -7,6 +7,7 @@ use glam::{IVec3, Quat, Vec3};
 
 use crate::{
     chunk::Block,
+    door::add_door,
     mesh::{self, Mesh, add_box, add_cube},
     sheep::angle_between,
     textures::Texture,
@@ -292,13 +293,19 @@ impl Ghost {
         let Some(pose) = self.shown.filter(|_| self.opacity > 0.0) else { return mesh };
         draw(&mut mesh, &pose, self.opacity);
         for (pos, block) in self.replay.iter().flat_map(|replay| &replay.blocks) {
-            if world.get(pos.x, pos.y, pos.z).is_solid() {
+            let real = world.get(pos.x, pos.y, pos.z);
+            if real.is_solid() || real == *block {
                 continue; // something real is there
+            }
+            let light = (1.0, [self.opacity * 0.8, 0.8]);
+            if let Block::Door(door) = block {
+                add_door(&mut mesh, pos.as_vec3(), *door, light);
+                continue;
             }
             let size = if block.is_solid() { 0.94 } else { 0.35 };
             let centre = pos.as_vec3() + Vec3::new(0.5, size / 2.0 + if block.is_solid() { 0.03 } else { 0.0 }, 0.5);
             let texture = |normal| mesh::face_texture(*block, normal);
-            add_cube(&mut mesh.0, &mut mesh.1, centre, size, (1.0, [self.opacity * 0.8, 0.8]), texture);
+            add_cube(&mut mesh.0, &mut mesh.1, centre, size, light, texture);
         }
         mesh
     }

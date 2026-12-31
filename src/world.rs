@@ -163,6 +163,12 @@ impl World {
         Some(self.chunks.get(&chunk_at(x, z))?.height(x_in, z_in))
     }
 
+    /// The same for blocks that keep rain out.
+    pub fn cover(&self, x: i32, z: i32) -> Option<u16> {
+        let (x_in, z_in) = local(IVec3::new(x, 0, z));
+        Some(self.chunks.get(&chunk_at(x, z))?.cover(x_in, z_in))
+    }
+
     pub fn chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         self.chunks.get(&pos)
     }
@@ -221,12 +227,15 @@ impl World {
         self.lights_around(pos).map(reach).max().unwrap_or(0)
     }
 
-    /// The torches that are held by the block at a position, and the sapling that grows on it.
+    /// The torches that are held by the block at a position, and the sapling or lower half of a
+    /// door that stands on it.
     pub fn things_on(&self, pos: IVec3) -> impl Iterator<Item = IVec3> {
         Facing::ALL.into_iter().filter_map(move |facing| {
             let torch = pos + facing.direction();
             (self.get(torch.x, torch.y, torch.z) == Block::Torch(facing)).then_some(torch)
-        }).chain(Some(pos + IVec3::Y).filter(|above| self.is_sapling(*above)))
+        }).chain(Some(pos + IVec3::Y).filter(|above| {
+            self.is_sapling(*above) || matches!(self.get(above.x, above.y, above.z), Block::Door(door) if !door.is_upper)
+        }))
     }
 
     /// Finds the first block along a ray by stepping from one block boundary to the next,

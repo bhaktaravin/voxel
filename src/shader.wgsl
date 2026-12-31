@@ -80,6 +80,9 @@ fn seen_from_eye(surface: vec3<f32>, in: VertexOut) -> vec3<f32> {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(block_tex, block_sampler, in.uv, in.texture);
+    if texel.a < 0.5 {
+        discard; // windows
+    }
     return vec4<f32>(seen_from_eye(texel.rgb * light_on(in), in), 1.0);
 }
 

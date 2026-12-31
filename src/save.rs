@@ -19,6 +19,7 @@ use glam::IVec3;
 
 use crate::{
     chunk::{Block, Facing},
+    door::Door,
     history::{Event, Fall},
 };
 
@@ -122,8 +123,8 @@ fn parse_event(line: &str) -> Option<Event> {
 
 // These names are in people's save files, so don't change them. A new block needs a line in
 // both functions.
-fn block_name(block: Block) -> &'static str {
-    match block {
+fn block_name(block: Block) -> String {
+    let name = match block {
         Block::Air => "air",
         Block::Stone => "stone",
         Block::Dirt => "dirt",
@@ -141,7 +142,26 @@ fn block_name(block: Block) -> &'static str {
         Block::Torch(Facing::West) => "torch-west",
         Block::Torch(Facing::South) => "torch-south",
         Block::Torch(Facing::North) => "torch-north",
-    }
+        Block::Glass => "glass",
+        // Such as `door-east` or `door-east-open-top`.
+        Block::Door(Door { facing, is_open, is_upper }) => {
+            let facing = DOOR_FACINGS.iter().find(|(_, other)| *other == facing).map_or("north", |(name, _)| name);
+            let (open, top) = (if is_open { "-open" } else { "" }, if is_upper { "-top" } else { "" });
+            return format!("door-{facing}{open}{top}");
+        }
+    };
+    name.to_string()
+}
+
+const DOOR_FACINGS: [(&str, Facing); 4] =
+    [("east", Facing::East), ("west", Facing::West), ("south", Facing::South), ("north", Facing::North)];
+
+fn door_from_name(name: &str) -> Option<Door> {
+    let rest = name.strip_prefix("door-")?;
+    let (rest, is_upper) = rest.strip_suffix("-top").map_or((rest, false), |rest| (rest, true));
+    let (rest, is_open) = rest.strip_suffix("-open").map_or((rest, false), |rest| (rest, true));
+    let (_, facing) = DOOR_FACINGS.iter().find(|(name, _)| *name == rest)?;
+    Some(Door { facing: *facing, is_open, is_upper })
 }
 
 fn block_from_name(name: &str) -> Option<Block> {
@@ -163,7 +183,8 @@ fn block_from_name(name: &str) -> Option<Block> {
         "torch-west" => Some(Block::Torch(Facing::West)),
         "torch-south" => Some(Block::Torch(Facing::South)),
         "torch-north" => Some(Block::Torch(Facing::North)),
-        _ => None,
+        "glass" => Some(Block::Glass),
+        _ => door_from_name(name).map(Block::Door),
     }
 }
 
@@ -190,11 +211,13 @@ mod tests {
 
     #[test]
     fn every_block_name_can_be_read_back() {
-        let ores = [Block::Coal, Block::Iron, Block::Gold, Block::Crystal, Block::Water, Block::Sapling];
+        let ores = [Block::Coal, Block::Iron, Block::Gold, Block::Crystal, Block::Water, Block::Sapling, Block::Glass];
         let blocks = [Block::Air, Block::Stone, Block::Dirt, Block::Grass, Block::Wood, Block::Leaves];
-        for block in blocks.into_iter().chain(ores).chain(Facing::ALL.map(Block::Torch)) {
-            assert_eq!(block_from_name(block_name(block)), Some(block));
+        for block in blocks.into_iter().chain(ores).chain(Facing::ALL.map(Block::Torch)).chain(Door::all().map(Block::Door)) {
+            assert_eq!(block_from_name(&block_name(block)), Some(block));
         }
+        assert_eq!(block_name(Block::Door(Door::ITEM)), "door-north");
+        assert_eq!(block_from_name("door-up"), None);
     }
 
     #[test]

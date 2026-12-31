@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 20] = [
+pub const ALL: [Texture; 25] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -25,6 +25,11 @@ pub const ALL: [Texture; 20] = [
     Texture::Rain,
     Texture::Snow,
     Texture::GhostFace,
+    Texture::Glass,
+    Texture::DoorTop,
+    Texture::DoorBottom,
+    Texture::DoorIcon,
+    Texture::GlassIcon,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +59,13 @@ pub enum Texture {
     Snow,
     /// Only the top left corner is used, 7 by 7 pixels.
     GhostFace,
+    Glass,
+    DoorTop,
+    DoorBottom,
+    /// A picture of a whole door, for the hotbar.
+    DoorIcon,
+    /// The same as `Glass` with something dark behind it.
+    GlassIcon,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -74,6 +86,7 @@ const SHEEP_SKIN: [u8; 3] = [186, 152, 130];
 const EYE: [u8; 3] = [24, 22, 26];
 const NOSE: [u8; 3] = [222, 150, 150];
 const TORCH_BACKGROUND: [u8; 3] = [44, 46, 54];
+const GLASS: [u8; 3] = [214, 236, 244];
 const LEAVES_SHADOW: [u8; 3] = [36, 82, 26];
 
 impl Texture {
@@ -144,6 +157,23 @@ impl Texture {
                 (2..=4, 5) => (STONE, 1.0),
                 _ => Texture::Snow.color(x, y),
             },
+            Texture::Glass => (GLASS, if (x + y) % 16 == 15 { 1.0 } else { 0.7 }),
+            Texture::DoorTop | Texture::DoorBottom => {
+                let is_frame = matches!(x, 0..=2 | 13..=15) || (if self == Texture::DoorTop { y < 3 } else { y > 12 });
+                let is_edge = matches!(x, 3 | 12) || matches!(y, 3 | 12);
+                match (x, y) {
+                    (12..=13, 1..=2) if self == Texture::DoorBottom => (IRON, 1.0),
+                    _ if is_frame => (WOOD, 0.35 + 0.3 * noise(6, y, x)),
+                    _ if is_edge => (BARK, 0.6),
+                    _ => (WOOD, 0.5 + 0.5 * noise(5, x / 2, 0)),
+                }
+            }
+            Texture::DoorIcon => match self.door_part(x, y) {
+                Some((part, x, y)) if !part.is_clear(x, y) => part.color(x, y),
+                _ => (TORCH_BACKGROUND, 1.0),
+            },
+            Texture::GlassIcon if Texture::Glass.is_clear(x, y) => (TORCH_BACKGROUND, 1.0),
+            Texture::GlassIcon => Texture::Glass.color(x, y),
             // Slanted facets with bright edges between them.
             Texture::Crystal => match (x + y * 2) % 8 {
                 0 => (CRYSTAL_EDGE, 1.0),
@@ -151,6 +181,29 @@ impl Texture {
                 _ => (CRYSTAL, noise(14, (x + y * 2) / 8, (x + SIZE - y) / 7)),
             },
         }
+    }
+}
+
+impl Texture {
+    /// Whether you can look through it at this pixel.
+    fn is_clear(self, x: u32, y: u32) -> bool {
+        match self {
+            // A frame, and a few streaks of reflected light.
+            Texture::Glass => {
+                let is_frame = x == 0 || y == 0 || x == SIZE - 1 || y == SIZE - 1;
+                let is_streak = matches!(x + y, 9 | 10) && (3..=7).contains(&x) || x + y == 21 && (9..=12).contains(&x);
+                !is_frame && !is_streak
+            }
+            // Four panes.
+            Texture::DoorTop => matches!(x, 4..=6 | 9..=11) && matches!(y, 4..=6 | 9..=11),
+            _ => false,
+        }
+    }
+
+    /// The part of a door at a pixel of its picture.
+    fn door_part(self, x: u32, y: u32) -> Option<(Texture, u32, u32)> {
+        let x = x.checked_sub(4).filter(|x| *x < 8)? * 2;
+        Some(if y < 8 { (Texture::DoorTop, x, y * 2) } else { (Texture::DoorBottom, x, (y - 8) * 2) })
     }
 }
 
@@ -174,7 +227,7 @@ pub fn pixels() -> Vec<u8> {
         for y in 0..SIZE {
             for x in 0..SIZE {
                 let [r, g, b] = texture.pixel(x, y);
-                pixels.extend_from_slice(&[r, g, b, 255]);
+                pixels.extend_from_slice(&[r, g, b, if texture.is_clear(x, y) { 0 } else { 255 }]);
             }
         }
     }

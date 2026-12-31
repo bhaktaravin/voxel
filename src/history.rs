@@ -271,7 +271,11 @@ impl History {
     pub fn reversals(&self, centre: Vec3, radius: f32) -> Vec<Reversal> {
         let mut reversals = Vec::new();
         for pos in self.latest.keys() {
-            if (pos.as_vec3() + 0.5).distance(centre) > radius {
+            // The halves of a door stay together: the lower one decides.
+            let mut states = std::iter::successors(self.standing_edit(*pos), |index| self.state_before(*index));
+            let is_top = states.any(|index| matches!(self.edits[index].block, Block::Door(door) if door.is_upper));
+            let anchor = if is_top { *pos - IVec3::Y } else { *pos };
+            if (anchor.as_vec3() + 0.5).distance(centre) > radius {
                 continue;
             }
             let mut standing = self.standing_edit(*pos);
@@ -461,6 +465,19 @@ mod tests {
         // An edit without items, such as in unlimited mode, changes nothing.
         history.edit(B, Block::Gold);
         assert_eq!(gold(&history), 1);
+    }
+
+    #[test]
+    fn bubbles_never_take_back_half_a_door() {
+        use crate::door::Door;
+        let mut history = History::default();
+        history.edit(A, Block::Door(Door::ITEM));
+        history.edit(A + IVec3::Y, Block::Door(Door::ITEM.other_half()));
+        for (height, count) in [(0.0, 2), (3.0, 0)] {
+            let centre = A.as_vec3() + 0.5 + Vec3::Y * height;
+            assert_eq!(history.reversals(centre, 2.5).len(), count);
+            assert_eq!(history.reversals(centre, 0.5).len(), count);
+        }
     }
 
     #[test]
