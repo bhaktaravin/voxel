@@ -46,13 +46,16 @@ struct CameraUniform {
     bubble_radius: f32,
     water_time: f32,
     under_water: f32,
-    padding: [f32; 2],
+    clouds: f32,
+    padding: f32,
 }
 
 /// What to draw in a frame, apart from the meshes.
 pub struct View<'a> {
     pub camera: &'a Camera,
     pub sky: Sky,
+    /// How much of the sky is covered, from 0 to 1.
+    pub clouds: f32,
     /// Nothing further away than this many blocks can be seen.
     pub fog_end: f32,
     /// The hotbar slot to highlight.
@@ -501,7 +504,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight, counts, water_time, under_water, menu } =
+        let View { camera, sky, clouds, fog_end, selected, greyness, flash, bubble, eye_daylight, counts, water_time, under_water, menu } =
             *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
@@ -524,7 +527,8 @@ impl Renderer {
             bubble_radius: bubble.1,
             water_time,
             under_water: under_water as u32 as f32,
-            padding: [0.0; 2],
+            clouds,
+            padding: 0.0,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let hotbar = hotbar::vertices(selected, counts, self.screen());

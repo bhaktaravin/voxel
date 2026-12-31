@@ -30,6 +30,7 @@ mod trouble;
 mod ui;
 mod chunk; 
 mod water;
+mod weather;
 mod world;
 mod worlds;
 
@@ -61,6 +62,7 @@ use terrain::hash;
 use timber::{Crash, Timber};
 use trees::Tree;
 use trouble::{Trouble, because};
+use weather::Weather;
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
@@ -109,6 +111,10 @@ const POURING_SPEED: f32 = 400.0;
 
 /// How much faster the ripples on water move during time travel.
 const FAST_WATER: f32 = 3.0;
+
+/// How much faster saplings grow in the heaviest rain, and how much less far you see.
+const RAIN_GROWTH: f32 = 0.5;
+const RAIN_HAZE: f32 = 0.35;
 
 /// Seconds between looking for water that can be heard.
 const WATER_SEARCH_INTERVAL: f32 = 0.2;
@@ -166,6 +172,7 @@ struct State {
     debris: Debris,
     timber: Timber,
     garden: Garden,
+    weather: Weather,
     flock: Flock,
     sound: Sound,
     footsteps: Footsteps,
@@ -324,8 +331,9 @@ impl ApplicationHandler for App {
                 state.renderer.render(&View {
                     menu: menu.as_deref().unwrap_or_default(),
                     camera: &state.camera,
-                    sky: Sky::at(state.time_of_day),
-                    fog_end: state.loader.loaded_radius(),
+                    sky: weather::behind_clouds(Sky::at(state.time_of_day), state.weather.clouds()),
+                    clouds: state.weather.clouds(),
+                    fog_end: state.loader.loaded_radius() * (1.0 - RAIN_HAZE * state.weather.strength),
                     selected: state.selected,
                     counts: (!state.unlimited)
                         .then(|| hotbar::BLOCKS.map(|block| state.history.inventory().available(block))),
@@ -402,6 +410,7 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
         debris: Debris::default(),
         timber: Timber::default(),
         garden,
+        weather: Weather::new(seed, session.as_ref().map_or(0.0, |session| session.weather_time)),
         flock: Flock::default(),
         sound,
         footsteps: Footsteps::default(),
@@ -486,13 +495,15 @@ fn live(state: &mut State, dt: f32) {
         false if travelling || state.keys_down.contains(&KeyCode::KeyN) => FAST_SUN,
         false => 1.0,
     };
-    state.water_time += dt
+    let flowing = dt
         * match backwards {
             true => -FAST_WATER,
             false if travelling => FAST_WATER,
             false => 1.0,
         };
-    grow_saplings(state, dt, sun_speed * dt);
+    state.water_time += flowing;
+    state.weather.update(state.seed, sun_speed * dt, flowing, state.bubble_shape.1 > 0.0);
+    grow_saplings(state, dt, sun_speed * dt * (1.0 + RAIN_GROWTH * state.weather.strength));
     // Kept within one day, so it stays precise however long the game runs.
     state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
     state.session_age += dt;
@@ -511,6 +522,7 @@ fn live(state: &mut State, dt: f32) {
     state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
     state.timber.mesh(&mut moving, |pos| light(pos, |_, _| 0.5));
     state.garden.mesh(&state.world, &mut moving, |pos| light(pos, daylight_at));
+    state.weather.mesh(&mut moving, &state.world, state.camera.position, (state.bubble_shape.0, bubble_radius(state)));
     state.renderer.set_moving_mesh(&moving);
     state.flash.1 = (state.flash.1 - dt).max(0.0);
 }
@@ -532,7 +544,8 @@ fn make_noises(state: &mut State, dt: f32) {
         state.water_near.0 *= 0.2 + 0.8 * state.eye_daylight; // rock is in the way in caves
     }
     let wind = noises::wind_at(ear.y, state.eye_daylight, speed);
-    state.sound.surround(wind, state.water_near, &state.camera, state.world.is_under_water(ear));
+    let rain = state.weather.loudness(&state.world, ear, state.eye_daylight);
+    state.sound.surround(wind, state.water_near, rain, &state.camera, state.world.is_under_water(ear));
 }
 
 /// Opens the menu, which pauses the game.
@@ -681,6 +694,7 @@ fn store_session(state: &mut State) {
         slot: state.selected,
         unlimited: state.unlimited,
         time_of_day: state.time_of_day,
+        weather_time: state.weather.time,
         saplings: state.garden.ages(&state.world),
     };
     // Without a save file there is no folder to put it in either.

@@ -126,7 +126,7 @@ impl Loop {
 /// Shared with the audio thread.
 struct Mixer {
     voices: Vec<Voice>,
-    /// The wind and the water, in this order.
+    /// The wind, the water and the rain, in this order.
     loops: Vec<Loop>,
     backwards: bool,
     /// From 0 to 1.
@@ -210,7 +210,7 @@ pub struct Sound {
 impl Sound {
     /// Without working speakers the game is just silent.
     pub fn new() -> Self {
-        let mixer = Arc::new(Mutex::new(Mixer::new(Vec::new(), vec![Loop::new(wind()), Loop::new(lapping())])));
+        let mixer = Arc::new(Mutex::new(Mixer::new(Vec::new(), vec![Loop::new(wind()), Loop::new(lapping()), Loop::new(rain())])));
         let output = match open_output(mixer.clone()) {
             Ok(output) => Some(output),
             Err(error) => {
@@ -283,20 +283,21 @@ impl Sound {
         }
     }
 
-    /// Sets how loud the wind and the water are, from 0 to 1, where the water is, and whether
+    /// Sets how loud the wind, the water and the rain are, from 0 to 1, where the water is, and whether
     /// the player's ears are in it.
-    pub fn surround(&self, wind: f32, (water, direction): (f32, Vec3), listener: &Camera, under_water: bool) {
+    pub fn surround(&self, wind: f32, (water, direction): (f32, Vec3), rain: f32, listener: &Camera, under_water: bool) {
         let pan = direction.dot(listener.right()) * 0.7;
         let mut mixer = self.mixer.lock().unwrap();
         mixer.under_water = under_water;
         let water = if under_water { 1.0 } else { water };
         let sides = [((1.0 - pan) / 2.0).sqrt(), ((1.0 + pan) / 2.0).sqrt()];
-        for (sound, targets) in mixer.loops.iter_mut().zip([[wind * 0.7; 2], sides.map(|side| side * water)]) {
+        let targets = [[wind * 0.7; 2], sides.map(|side| side * water), [rain * 0.8; 2]];
+        for (sound, targets) in mixer.loops.iter_mut().zip(targets) {
             sound.targets = targets;
         }
     }
 
-    /// Cuts off everything that is playing, except the wind and the water.
+    /// Cuts off everything that is playing, except the wind, the water and the rain.
     pub fn clear(&self) {
         let mut mixer = self.mixer.lock().unwrap();
         mixer.voices.clear();
@@ -520,6 +521,16 @@ fn wind() -> Vec<f32> {
         let hiss = low.next(noise(400, i), cutoff);
         let hiss = lower.next(hiss, cutoff);
         (hiss - rumble.next(hiss, 60.0)) * (0.5 + gust) * 1.1
+    })
+}
+
+/// A steady rush with single drops in it.
+fn rain() -> Vec<f32> {
+    let (mut low, mut rumble) = (LowPass(0.0), LowPass(0.0));
+    let drops = bubbles(430, 260, 9.0);
+    synthesize_loop(9.0, |i, t| {
+        let hiss = low.next(noise(430, i), 3800.0);
+        (hiss - rumble.next(hiss, 450.0)) * 0.42 + drops(t) * 0.05
     })
 }
 

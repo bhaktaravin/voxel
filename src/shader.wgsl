@@ -110,7 +110,7 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     var reflected = reflect(view, normal);
     reflected.y = abs(reflected.y);
     let daylight = in.daylight * in.daylight;
-    let sparkle = pow(max(dot(reflected, camera.sun), 0.0), 400.0) * camera.light * 2.0;
+    let sparkle = pow(max(dot(reflected, camera.sun), 0.0), 400.0) * camera.light * 2.0 * (1.0 - camera.clouds);
     let color = mix(body, sky_color(reflected) * daylight, mirror) + sparkle * daylight;
     let opacity = mix(0.65, 1.0, max(mirror, fog_at(in.world_pos)));
     return vec4<f32>(seen_from_eye(color, in), opacity);

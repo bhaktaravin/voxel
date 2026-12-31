@@ -25,6 +25,8 @@ pub struct Session {
     pub unlimited: bool,
     /// Seconds since a sunrise.
     pub time_of_day: f32,
+    /// Seconds since the weather of this world began.
+    pub weather_time: f32,
     /// Where the saplings are, and their ages in seconds.
     pub saplings: Vec<(IVec3, f32)>,
 }
@@ -59,10 +61,10 @@ impl Session {
     }
 
     fn to_text(&self) -> String {
-        let Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day, saplings } = self;
+        let Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day, weather_time, saplings } = self;
         let mut text = format!(
             "position {} {} {}\nlook {yaw} {pitch}\nflying {flying}\nslot {slot}\n\
-             unlimited {unlimited}\ntime {time_of_day}\n",
+             unlimited {unlimited}\ntime {time_of_day}\nweather {weather_time}\n",
             feet.x, feet.y, feet.z
         );
         for (pos, age) in saplings {
@@ -78,6 +80,8 @@ impl Session {
         let [slot] = values(text, "slot")?;
         let [unlimited] = values(text, "unlimited")?;
         let [time_of_day] = values(text, "time")?;
+        // Older files don't have this one.
+        let [weather_time] = values(text, "weather").filter(|[time]: &[f32; 1]| time.is_finite()).unwrap_or([0.0]);
         let feet = Vec3::new(x, y, z);
         let is_sensible = feet.abs().cmple(Vec3::splat(FURTHEST)).all()
             && [yaw, pitch, time_of_day].iter().all(|number: &f32| number.is_finite());
@@ -90,7 +94,7 @@ impl Session {
             age.is_finite().then_some((pos, age))
         });
         let saplings = saplings.collect();
-        is_sensible.then_some(Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day, saplings })
+        is_sensible.then_some(Self { feet, yaw, pitch, flying, slot, unlimited, time_of_day, weather_time, saplings })
     }
 }
 
@@ -115,6 +119,7 @@ mod tests {
         slot: 6,
         unlimited: false,
         time_of_day: 123.456,
+        weather_time: 4321.5,
         saplings: Vec::new(),
     };
 
@@ -145,6 +150,8 @@ mod tests {
             assert_eq!(Session::parse(&damaged), None, "{damaged}");
         }
         assert_eq!(Session::parse(""), None);
+        let older = text.replace("weather 4321.5\n", "");
+        assert_eq!(Session::parse(&older), Some(Session { weather_time: 0.0, ..SESSION }));
         let odd_saplings = text + "sapling 1 2\nsapling 1 2 3 NaN\nsapling 1 2 3 4.5\n";
         let expected = Session { saplings: vec![(IVec3::new(1, 2, 3), 4.5)], ..SESSION };
         assert_eq!(Session::parse(&odd_saplings), Some(expected));

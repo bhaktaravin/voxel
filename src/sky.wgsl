@@ -36,6 +36,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let clearness = smoothstep(0.05, 0.35, direction.y);
         color += vec3<f32>(0.8, 0.85, 1.0) * camera.stars * clearness * (random - 0.994) * 170.0;
     }
+    let sky = color;
     if turned.z > 0.0 && in_square(turned.xy, 0.045) {
         color = vec3<f32>(1.0, 0.93, 0.70);
     }
@@ -45,6 +46,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let crater = fract(sin(dot(patch_pos, vec2<f32>(41.3, 17.7))) * 951.13) > 0.75;
         color = select(vec3<f32>(0.75, 0.80, 0.90), vec3<f32>(0.50, 0.54, 0.64), crater);
     }
+    color = mix(color, sky, camera.clouds);
     if camera.under_water > 0.0 {
         color = murk_color();
     }

@@ -22,6 +22,7 @@ struct Camera {
     bubble_radius: f32, // 0 if there is no time bubble
     water_time: f32, // seconds, for the ripples; runs backwards with time
     under_water: f32, // 1 if the player's eyes are
+    clouds: f32, // how much of the sky they cover, from 0 to 1
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
