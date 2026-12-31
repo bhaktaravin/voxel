@@ -42,7 +42,13 @@ There are no image or sound files: every texture and sound is computed in code.
 |---|---|---|
 | ![Hills and trees by day](docs/day.jpg) | ![An orange sunset behind trees](docs/sunset.jpg) | ![The moon and stars](docs/night.jpg) |
 
-## Running it
+## Download
+
+For 64-bit Linux from about 2022 or later: get the `.tar.gz` file from the
+[latest release](https://github.com/bhaktaravin/voxel/releases/latest), unpack it, and run
+`./voxel` in the folder that comes out. You need working Vulkan or OpenGL drivers.
+
+## Building it yourself
 
 You need a recent stable [Rust](https://rustup.rs) toolchain and a graphics card that
 [wgpu](https://wgpu.rs) supports.
