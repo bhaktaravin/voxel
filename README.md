@@ -21,6 +21,9 @@ explosions, and a key that rewinds time.
   their light goes around corners but not through walls.
 - **Ores** hidden in the stone: coal and iron, gold further down, and crystals that light up
   the deepest caves.
+- **Collecting blocks.** You keep the blocks you break and build with what you have. When you
+  are out of torches, coal turns into four of them. Blocks destroyed by explosions are gone, and
+  rewinding takes back what you collected. Press C to build without limits instead.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
 - **Automatic saving** of every change, including your place in the timeline.
@@ -60,6 +63,7 @@ Click the window to capture the mouse, and press Esc to release it.
 | Left click | Break a block |
 | Right click | Place the selected block |
 | 1 – 9, 0 | Select stone, dirt, grass, wood, leaves, torches, crystal, coal, iron or gold |
+| C | Switch between collecting blocks and unlimited building |
 | E | Set off an explosion where you are looking |
 | R (hold) | Rewind time |
 | T (hold) | Go forward in time again |
@@ -68,6 +72,7 @@ Click the window to capture the mouse, and press Esc to release it.
 
 If you change something after rewinding, that starts a new timeline and the old future is
 gone. Using a time bubble counts as a change too, so R can rewind it.
+A bubble can't put back a block you collected and have already used elsewhere.
 
 ## Your world
 
@@ -108,6 +113,7 @@ There is no settings menu. These are constants at the top of the source files:
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `player.rs` | Movement and collision |
+| `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
 | `explosion.rs`, `debris.rs`, `sound.rs` | Things that go boom |
 

@@ -52,6 +52,7 @@ pub struct View<'a> {
     pub fog_end: f32,
     /// The hotbar slot to highlight.
     pub selected: usize,
+    pub counts: hotbar::Counts,
     /// Drains the colour from the world, from 0 to 1.
     pub greyness: f32,
     /// Position and brightness of an explosion's light.
@@ -387,7 +388,7 @@ impl Renderer {
         });
         let hotbar_vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("hotbar vertices"),
-            size: (hotbar::VERTEX_COUNT * std::mem::size_of::<HotbarVertex>()) as u64,
+            size: (hotbar::MAX_VERTEX_COUNT * std::mem::size_of::<HotbarVertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -460,7 +461,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight } = *view;
+        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight, counts } = *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
             screen_to_direction: camera.screen_to_direction().to_cols_array_2d(),
@@ -482,7 +483,7 @@ impl Renderer {
             bubble_radius: bubble.1,
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
-        let hotbar = hotbar::vertices(selected, (self.config.width, self.config.height));
+        let hotbar = hotbar::vertices(selected, counts, (self.config.width, self.config.height));
         self.queue.write_buffer(&self.hotbar_vertices, 0, bytemuck::cast_slice(&hotbar));
 
         let frame = match self.surface.get_current_texture() {
@@ -540,7 +541,7 @@ impl Renderer {
             pass.set_pipeline(&self.hotbar_pipeline);
             pass.set_bind_group(0, &self.texture_bind_group, &[]);
             pass.set_vertex_buffer(0, self.hotbar_vertices.slice(..));
-            pass.draw(0..hotbar::VERTEX_COUNT as u32, 0..1);
+            pass.draw(0..hotbar.len() as u32, 0..1);
 
             // Last, because it changes the scissor rect.
             // Crosshair: a horizontal bar, then the vertical one in two halves so that the

@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use glam::{IVec3, Vec3};
 
-use crate::chunk::Block;
+use crate::{
+    chunk::Block,
+    inventory::{Change, Inventory},
+};
 
 /// Something that happened to the timeline. The save file is a list of these.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,6 +19,9 @@ pub enum Event {
     Revert(IVec3, Block),
     /// The next edit is the first of an explosion, at its centre.
     Blast,
+    /// The next edit also changes how many of a block the player has. There can be several of
+    /// these for one edit.
+    Item(Block, i32),
     /// Time went back by one edit.
     Undo,
     /// Time went forward again by one edit.
@@ -32,6 +38,8 @@ struct Edit {
     /// The edit this position now looks as it did after: usually this one, but an earlier one
     /// for a revert. `None` means the original block.
     state: Option<usize>,
+    /// What the player gained or used up by it.
+    items: Vec<Change>,
 }
 
 /// One block for a time bubble to take back.
@@ -54,6 +62,10 @@ pub struct History {
     latest: HashMap<IVec3, usize>,
     /// Whether the next edit will be the first of an explosion.
     blast_is_next: bool,
+    /// The `items` of the next edit.
+    next_items: Vec<Change>,
+    /// What the player has at the current point in time.
+    inventory: Inventory,
 }
 
 impl History {
@@ -64,6 +76,7 @@ impl History {
                 Event::Edit(pos, block) => history.edit(*pos, *block),
                 Event::Revert(pos, block) => history.revert(*pos, *block),
                 Event::Blast => history.blast(),
+                Event::Item(block, change) => history.item(*block, *change),
                 Event::Undo => _ = history.undo(),
                 Event::Redo => _ = history.redo(),
             }
@@ -95,6 +108,20 @@ impl History {
         self.blast_is_next = true;
     }
 
+    /// Announces that the next edit also changes how many of a block the player has.
+    pub fn item(&mut self, block: Block, change: i32) {
+        self.next_items.push((block, change));
+    }
+
+    /// What the player gained or used up by edit number `index`.
+    pub fn items(&self, index: usize) -> &[Change] {
+        &self.edits[index].items
+    }
+
+    pub fn inventory(&self) -> &Inventory {
+        &self.inventory
+    }
+
     /// Whether an explosion began with edit number `index`.
     pub fn is_blast(&self, index: usize) -> bool {
         self.edits[index].is_blast
@@ -106,9 +133,10 @@ impl History {
     }
 
     /// Adds an edit that takes back the last one in this position that still stands. `block` is
-    /// what was there before it.
+    /// what was there before it. The player gets back what it used up, and loses what it gave.
     pub fn revert(&mut self, pos: IVec3, block: Block) {
         if let Some(standing) = self.standing_edit(pos) {
+            self.next_items = self.edits[standing].items.iter().map(|(item, change)| (*item, -change)).collect();
             self.push(pos, block, self.state_before(standing));
         }
     }
@@ -144,7 +172,11 @@ impl History {
         self.edits.truncate(self.now);
         let previous = self.latest.insert(pos, self.now);
         let is_blast = std::mem::take(&mut self.blast_is_next);
-        self.edits.push(Edit { pos, block, previous, is_blast, state });
+        let items = std::mem::take(&mut self.next_items);
+        for change in &items {
+            self.inventory.add(*change);
+        }
+        self.edits.push(Edit { pos, block, previous, is_blast, state, items });
         self.now += 1;
     }
 
@@ -153,6 +185,9 @@ impl History {
     pub fn undo(&mut self) -> Option<(IVec3, Option<Block>)> {
         self.now = self.now.checked_sub(1)?;
         let Edit { pos, previous, .. } = self.edits[self.now];
+        for (item, change) in &self.edits[self.now].items {
+            self.inventory.add((*item, -change));
+        }
         match previous {
             Some(index) => self.latest.insert(pos, index),
             None => self.latest.remove(&pos),
@@ -162,7 +197,11 @@ impl History {
 
     /// Goes forward by one edit and returns it.
     pub fn redo(&mut self) -> Option<(IVec3, Block)> {
-        let Edit { pos, block, .. } = *self.edits.get(self.now)?;
+        let edit = self.edits.get(self.now)?;
+        let Edit { pos, block, .. } = *edit;
+        for change in &edit.items {
+            self.inventory.add(*change);
+        }
         self.latest.insert(pos, self.now);
         self.now += 1;
         Some((pos, block))
@@ -236,6 +275,30 @@ mod tests {
         // New edits can be taken back again, down to the same original.
         history.edit(A, Block::Leaves);
         assert_eq!(use_bubble(&mut history, 9), [None]);
+    }
+
+    #[test]
+    fn the_inventory_follows_time() {
+        use Event::*;
+        let mined = [Item(Block::Gold, 1), Edit(A, Block::Air)];
+        let placed = [Item(Block::Gold, -1), Edit(B, Block::Gold)];
+        let mut history = History::from_events(&[mined, placed].concat());
+        let gold = |history: &History| history.inventory().count(Block::Gold);
+        assert_eq!(gold(&history), 0);
+        history.undo();
+        assert_eq!(gold(&history), 1);
+        history.undo();
+        assert_eq!(gold(&history), 0);
+        history.redo();
+        assert_eq!(gold(&history), 1);
+        // Bubbles, and rewinding them.
+        history.revert(A, Block::Gold);
+        assert_eq!(gold(&history), 0);
+        history.undo();
+        assert_eq!(gold(&history), 1);
+        // An edit without items, such as in unlimited mode, changes nothing.
+        history.edit(B, Block::Gold);
+        assert_eq!(gold(&history), 1);
     }
 
     #[test]

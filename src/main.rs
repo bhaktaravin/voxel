@@ -8,6 +8,7 @@ mod debris;
 mod explosion;
 mod history;
 mod hotbar;
+mod inventory;
 mod loader;
 mod ores;
 mod renderer;
@@ -31,6 +32,7 @@ use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
 use explosion::Explosion;
 use history::{Event, History, Reversal};
+use inventory::{Change, item};
 use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::{Renderer, View};
@@ -146,6 +148,8 @@ struct State {
     time_of_day: f32,
     /// The hotbar slot whose block the right mouse button places.
     selected: usize,
+    /// Whether blocks can be placed without having any, and aren't collected either.
+    unlimited: bool,
     keys_down: HashSet<KeyCode>,
     mouse_grabbed: bool,
     last_frame: Instant,
@@ -197,6 +201,7 @@ impl ApplicationHandler for App {
             bubble_shape: (Vec3::ZERO, 0.0),
             time_of_day: START_TIME * DAY_LENGTH,
             selected: 0,
+            unlimited: false,
             keys_down: HashSet::new(),
             mouse_grabbed: false,
             last_frame: Instant::now(),
@@ -221,6 +226,7 @@ impl ApplicationHandler for App {
                     }
                     match code {
                         KeyCode::KeyE if !repeat => explode(state),
+                        KeyCode::KeyC if !repeat => state.unlimited = !state.unlimited,
                         KeyCode::KeyF if !repeat => state.player.toggle_flying(),
                         _ => {
                             if let Some(slot) = hotbar::slot_for_key(code) {
@@ -284,6 +290,8 @@ impl ApplicationHandler for App {
                     sky: Sky::at(state.time_of_day),
                     fog_end: state.loader.loaded_radius(),
                     selected: state.selected,
+                    counts: (!state.unlimited)
+                        .then(|| hotbar::BLOCKS.map(|block| state.history.inventory().available(block))),
                     greyness: state.greyness,
                     eye_daylight: state.eye_daylight,
                     flash: (state.flash.0, state.flash.1 / FLASH_TIME),
@@ -362,8 +370,9 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
     }
 }
 
-/// Changes blocks on behalf of the player. Torches whose block is taken away fall off.
-fn set_blocks(state: &mut State, positions: &[IVec3], block: Block) {
+/// Changes blocks on behalf of the player. Torches whose block is taken away fall off. `items`
+/// says what the player gains or uses up by replacing a block.
+fn set_blocks(state: &mut State, positions: &[IVec3], block: Block, items: impl Fn(Block) -> Vec<Change>) {
     let mut changed = HashSet::new(); // each chunk is redrawn once, however many edits it had
     let mut positions = positions.to_vec();
     if block == Block::Air {
@@ -380,6 +389,10 @@ fn set_blocks(state: &mut State, positions: &[IVec3], block: Block) {
         positions.splice(0..0, torches);
     }
     for pos in positions.iter().filter(|pos| is_valid_height(pos.y)) {
+        for (item, change) in items(state.world.get(pos.x, pos.y, pos.z)) {
+            state.history.item(item, change);
+            record(state, Event::Item(item, change));
+        }
         changed.extend(state.world.set(*pos, block));
         state.history.edit(*pos, block);
         record(state, Event::Edit(*pos, block));
@@ -397,7 +410,7 @@ fn explode(state: &mut State) {
         // The centre goes right away, to mark the explosion on the timeline.
         state.history.blast();
         record(state, Event::Blast);
-        set_blocks(state, &[hit.block], Block::Air);
+        set_blocks(state, &[hit.block], Block::Air, |_| Vec::new());
     }
 }
 
@@ -422,7 +435,7 @@ fn update_explosions(state: &mut State, dt: f32) {
         }
     }
     state.explosions.retain(|explosion| !explosion.is_over());
-    set_blocks(state, &destroyed, Block::Air);
+    set_blocks(state, &destroyed, Block::Air, |_| Vec::new()); // blown to bits, so nothing to collect
 }
 
 fn redraw_chunks(state: &mut State, chunks: impl IntoIterator<Item = ChunkPos>) {
@@ -450,8 +463,19 @@ fn open_bubble(state: &mut State) -> Option<Bubble> {
     // Whatever explosions in there were still going to do now never happens.
     state.explosions.retain(|explosion| explosion.centre.distance(centre) > BUBBLE_RADIUS);
     let plan = state.history.reversals(centre, BUBBLE_RADIUS);
+    // What the player has already used elsewhere can't go back to where it came from, and
+    // neither can anything that was there before it.
+    let mut inventory = state.history.inventory().clone();
+    let mut stuck = HashSet::new();
     let plan = plan
         .into_iter()
+        .filter(|reversal| {
+            let is_possible = !stuck.contains(&reversal.pos) && inventory.take_back(state.history.items(reversal.index));
+            if !is_possible {
+                stuck.insert(reversal.pos);
+            }
+            is_possible
+        })
         .map(|reversal| {
             let returning = reversal.earlier.unwrap_or_else(|| state.world.original(reversal.pos));
             (reversal, returning)
@@ -502,8 +526,10 @@ fn update_bubble(state: &mut State, dt: f32) {
         bubble.pending_edits -= 1.0;
         let (reversal, returning) = &bubble.plan[bubble.done];
         bubble.done += 1;
-        // The player may have changed something in the meantime.
-        if state.history.standing_edit(reversal.pos) != Some(reversal.index) {
+        // The player may have changed something or used something up in the meantime.
+        if state.history.standing_edit(reversal.pos) != Some(reversal.index)
+            || !state.history.inventory().clone().take_back(state.history.items(reversal.index))
+        {
             continue;
         }
         if bubble.age >= bubble.next_sound {
@@ -621,7 +647,11 @@ fn break_block(state: &mut State) {
         let block = state.world.get(hit.block.x, hit.block.y, hit.block.z);
         state.debris.shatter(hit.block, block, Vec3::Y * 2.0, 6, 0.0);
         state.sound.play(Effect::Break, hit.block.as_vec3() + 0.5, &state.camera, 0.0);
-        set_blocks(state, &[hit.block], Block::Air);
+        let collects = !state.unlimited;
+        set_blocks(state, &[hit.block], Block::Air, |broken| match collects {
+            true => vec![(item(broken), 1)],
+            false => Vec::new(),
+        });
     }
 }
 
@@ -639,10 +669,12 @@ fn place_block(state: &mut State) {
             },
             block => block,
         };
+        let cost = if state.unlimited { Some(Vec::new()) } else { state.history.inventory().cost(block) };
+        let Some(cost) = cost else { return };
         // Don't place blocks inside the player. Torches aren't in the way.
         if block.is_torch() || !state.player.overlaps(target) {
             state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
-            set_blocks(state, &[target], block);
+            set_blocks(state, &[target], block, |_| cost.clone());
         }
     }
 }

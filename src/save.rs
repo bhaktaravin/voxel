@@ -3,8 +3,9 @@
 //!
 //! The file has one line per event, oldest first: `x y z block` for an edit, the same
 //! with `revert` in front for one taken back by a time bubble, `blast` before the first edit
-//! of an explosion, or `undo` or `redo` for a step through time. Lines are only ever added to the end, so a crash can't
-//! damage earlier ones.
+//! of an explosion, `item block change` before an edit that gives the player blocks or uses them
+//! up, or `undo` or `redo` for a step through time. Lines are only ever added to the end, so a
+//! crash can't damage earlier ones.
 
 use std::{
     env,
@@ -55,6 +56,7 @@ impl Save {
                 format!("revert {} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block))
             }
             Event::Blast => "blast\n".to_string(),
+            Event::Item(block, change) => format!("item {} {change}\n", block_name(block)),
             Event::Undo => "undo\n".to_string(),
             Event::Redo => "redo\n".to_string(),
         };
@@ -80,6 +82,10 @@ fn parse_event(line: &str) -> Option<Event> {
         _ => {}
     }
     let line = line.trim();
+    if let Some(item) = line.strip_prefix("item ") {
+        let (block, change) = item.split_once(' ')?;
+        return Some(Event::Item(block_from_name(block)?, change.trim().parse().ok()?));
+    }
     let reverted = line.strip_prefix("revert ");
     let mut words = reverted.unwrap_or(line).split_whitespace();
     let mut number = || words.next()?.parse().ok();
@@ -173,6 +179,8 @@ mod tests {
             Event::Redo,
             Event::Edit(IVec3::new(0, 0, 0), Block::Grass),
             Event::Blast,
+            Event::Item(Block::Torch(Facing::Up), -3),
+            Event::Item(Block::Coal, 1),
             Event::Edit(IVec3::new(1, 2, 3), Block::Air),
             Event::Revert(IVec3::new(1, 2, 3), Block::Stone),
         ];
@@ -191,7 +199,7 @@ mod tests {
     fn damaged_lines_do_not_affect_the_rest() {
         let folder = TempFolder::new("damaged");
         let path = folder.0.join("save.txt");
-        fs::write(&path, b"1 2 3 stone\n4 5 dirt\n\xff\xfe\n7 8 9 cheese\n1 1 1 dirt extra\n6 6 6 grass\n4 5 6 sto").unwrap();
+        fs::write(&path, b"1 2 3 stone\n4 5 dirt\n\xff\xfe\n7 8 9 cheese\n1 1 1 dirt extra\nitem gold\nitem cheese 1\n6 6 6 grass\n4 5 6 sto").unwrap();
         let (mut save, loaded) = Save::open(&path).unwrap();
         let expected =
             [Event::Edit(IVec3::new(1, 2, 3), Block::Stone), Event::Edit(IVec3::splat(6), Block::Grass)];
