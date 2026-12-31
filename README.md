@@ -13,8 +13,9 @@ explosions, and a key that rewinds time.
 - **Time bubbles.** Hold B to rewind only the area you are looking at, while the rest of the
   world stays in the present.
 - **Explosions** with flying debris, light and a shockwave that throws you back.
-- **An endless world** of plains, forests and mountains, generated from a seed as you
+- **An endless world** of plains, forests, lakes and mountains, generated from a seed as you
   explore.
+- **Water** you can swim in and look through. It pours into holes you make next to it.
 - **Caves** under the hills, dark except near the entrances. You carry a lantern that lights
   up what is close to you.
 - **Torches** to light up caves and houses. They stand on the floor or hang on walls, and
@@ -56,8 +57,8 @@ Click the window to capture the mouse, and press Esc to release it.
 |---|---|
 | Mouse | Look around |
 | W A S D | Move |
-| Space | Jump, or go up while flying |
-| Left Shift | Go down while flying |
+| Space | Jump, or go up while flying or swimming |
+| Left Shift | Go down while flying or swimming |
 | Left Ctrl | Move faster |
 | F | Switch between walking and flying |
 | Left click | Break a block |
@@ -92,7 +93,7 @@ There is no settings menu. These are constants at the top of the source files:
 |---|---|
 | World seed (`SEED`), view distance (`VIEW_DISTANCE`), reach | `src/main.rs` |
 | Walking and flying speed, gravity, jump strength | `src/player.rs` |
-| Height of plains and mountains | `src/terrain.rs` |
+| Height of plains, mountains and water | `src/terrain.rs` |
 | Size and number of caves | `src/caves.rs` |
 | How common each ore is, and how deep | `src/ores.rs` |
 | How many trees there are | `src/trees.rs` |
@@ -108,6 +109,7 @@ There is no settings menu. These are constants at the top of the source files:
 | `world.rs`, `chunk.rs` | Stores blocks in chunks of 16 × 256 × 16, and finds the block you point at |
 | `terrain.rs`, `caves.rs`, `ores.rs`, `trees.rs` | Decide what the land looks like, from the seed and position alone |
 | `loader.rs` | Loads chunks around you, nearest first, a little each frame |
+| `water.rs` | Decides which holes water pours into |
 | `mesh.rs` | Turns chunks into triangles, leaving out faces nobody can see |
 | `skylight.rs` | Works out how much daylight reaches under roofs and into caves |
 | `blocklight.rs` | Spreads the light of torches and crystals from block to block |
@@ -129,6 +131,7 @@ Run the tests with `cargo test`.
 
 - Movement becomes unreliable roughly 16,000 blocks from the start, because positions are
   stored as 32-bit floats.
+- Water only flows into holes you make, so opening up a cave next to a lake doesn't flood it.
 - Leaves stay in the air when their tree is cut down.
 
 ## Licence

@@ -1,6 +1,12 @@
 use glam::{IVec2, IVec3, Vec3};
 
-use crate::{blocklight::Light, caves::Caves, ores, terrain::Terrain, trees};
+use crate::{
+    blocklight::Light,
+    caves::Caves,
+    ores,
+    terrain::{Terrain, WATER_LEVEL},
+    trees,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Block {
@@ -15,6 +21,7 @@ pub enum Block {
     Iron,
     Gold,
     Crystal,
+    Water,
 }
 
 /// Which way a torch points, away from the block that holds it.
@@ -62,12 +69,17 @@ pub struct Chunk {
 impl Block {
     /// Whether light can't pass.
     pub fn blocks_light(self) -> bool {
-        !matches!(self, Block::Air | Block::Leaves | Block::Torch(_))
+        !matches!(self, Block::Air | Block::Leaves | Block::Torch(_) | Block::Water)
     }
 
     /// Whether it fills its whole space, so you can stand on it and can't see past it.
     pub fn is_solid(self) -> bool {
-        !matches!(self, Block::Air | Block::Torch(_))
+        !matches!(self, Block::Air | Block::Torch(_) | Block::Water)
+    }
+
+    /// Whether other blocks can be put in its place.
+    pub fn is_empty(self) -> bool {
+        matches!(self, Block::Air | Block::Water)
     }
 
     /// What kind of light it gives off.
@@ -87,7 +99,7 @@ impl Block {
     /// than the block looks if it is thin.
     pub fn outline(self) -> Option<(Vec3, Vec3)> {
         match self {
-            Block::Air => None,
+            Block::Air | Block::Water => None,
             Block::Torch(facing) => {
                 let lean = facing.direction().as_vec3() * Vec3::new(1.0, 0.0, 1.0);
                 let height = if facing == Facing::Up { 0.0 } else { 0.2 };
@@ -108,20 +120,32 @@ impl Chunk {
         }
     }
 
-    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain, caves, ores and trees.
+    /// Fills the chunk at chunk position (`cx`, `cz`) with terrain, lakes, caves, ores and trees.
     pub fn generate(terrain: &Terrain, (cx, cz): (i32, i32)) -> Self {
         let mut chunk = Self::new();
         let origin = IVec3::new(cx * WIDTH as i32, 0, cz * DEPTH as i32);
         let positions = || (0..DEPTH).flat_map(|z| (0..WIDTH).map(move |x| (x, z)));
-        let columns: Vec<_> =
-            positions().map(|(x, z)| terrain.column(origin.x + x as i32, origin.z + z as i32)).collect();
+        // Including a rim of one block around the chunk.
+        const RIM: usize = WIDTH + 2;
+        let area: Vec<_> = (0..RIM * (DEPTH + 2))
+            .map(|i| terrain.column(origin.x + (i % RIM) as i32 - 1, origin.z + (i / RIM) as i32 - 1))
+            .collect();
+        let columns: Vec<_> = positions().map(|(x, z)| &area[x + 1 + (z + 1) * RIM]).collect();
+        // The lowest lake bottom in or next to a column, if there is one.
+        let lake_near = |x: usize, z: usize| {
+            let around = (0..9).map(|i| area[x + i % 3 + (z + i / 3) * RIM].top);
+            around.min().filter(|top| *top < WATER_LEVEL)
+        };
         let highest = columns.iter().map(|column| column.top).max().unwrap_or(0) as i32;
         let last = origin + IVec3::new(WIDTH as i32 - 1, highest, DEPTH as i32 - 1);
         let caves = Caves::new(terrain.seed(), origin, last);
         for ((x, z), column) in positions().zip(&columns) {
-            for y in 0..=column.top {
+            let lake = lake_near(x, z);
+            for y in 0..=column.top.max(WATER_LEVEL) {
                 let pos = origin + IVec3::new(x as i32, y as i32, z as i32);
-                if !caves.is_open(pos, column.top as i32) {
+                // Caves stay away from lakes, or there would be water standing next to air.
+                let is_shore = lake.is_some_and(|bottom| y + 3 > bottom && y <= WATER_LEVEL);
+                if y > column.top || is_shore || !caves.is_open(pos, column.top as i32) {
                     chunk.set(x, y, z, column.block(y));
                 }
             }

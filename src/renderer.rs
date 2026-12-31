@@ -9,7 +9,7 @@ use crate::{
     camera::Camera,
     daylight::{GLOW, Sky},
     hotbar::{self, HotbarVertex},
-    mesh::Vertex,
+    mesh::{ChunkMesh, Vertex},
     textures,
     world::ChunkPos,
 };
@@ -42,6 +42,9 @@ struct CameraUniform {
     glow_strength: f32,
     bubble_pos: [f32; 3],
     bubble_radius: f32,
+    water_time: f32,
+    under_water: f32,
+    padding: [f32; 2],
 }
 
 /// What to draw in a frame, apart from the meshes.
@@ -61,6 +64,10 @@ pub struct View<'a> {
     pub bubble: (Vec3, f32),
     /// How much daylight there is around the player, from 0 to 1.
     pub eye_daylight: f32,
+    /// Seconds, for the ripples on water. Runs backwards with time.
+    pub water_time: f32,
+    /// Whether the player's eyes are under water.
+    pub under_water: bool,
 }
 
 /// One mesh on the GPU.
@@ -78,6 +85,7 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     depth_view: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    water_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     crosshair_pipeline: wgpu::RenderPipeline,
     hotbar_pipeline: wgpu::RenderPipeline,
@@ -86,6 +94,8 @@ pub struct Renderer {
     camera_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
     chunks: HashMap<ChunkPos, MeshBuffers>,
+    /// The water in each chunk that has any.
+    water: HashMap<ChunkPos, MeshBuffers>,
     debris: Option<MeshBuffers>,
 }
 
@@ -236,42 +246,50 @@ impl Renderer {
             bind_group_layouts: &[Some(&camera_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("block pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(Vertex::layout())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back), // skip faces pointing away from the camera
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let create_pipeline = |label, fragment_shader, blend, cull_mode| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(Vertex::layout())],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_shader),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: config.format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Skips faces pointing away from the camera.
+        let pipeline =
+            create_pipeline("block pipeline", "fs_main", wgpu::BlendState::REPLACE, Some(wgpu::Face::Back));
+        // The surface of water can also be seen from below.
+        let water_pipeline =
+            create_pipeline("water pipeline", "fs_water", wgpu::BlendState::ALPHA_BLENDING, None);
 
         // The sky and things drawn over the world take part in the same pass but ignore its depth.
         let overlay_depth = wgpu::DepthStencilState {
@@ -400,6 +418,7 @@ impl Renderer {
             config,
             depth_view,
             pipeline,
+            water_pipeline,
             sky_pipeline,
             crosshair_pipeline,
             hotbar_pipeline,
@@ -408,16 +427,21 @@ impl Renderer {
             camera_bind_group,
             texture_bind_group,
             chunks: HashMap::new(),
+            water: HashMap::new(),
             debris: None,
         }
     }
 
     /// Uploads a chunk's mesh, replacing any earlier one at the same position.
-    pub fn set_chunk_mesh(&mut self, pos: ChunkPos, vertices: &[Vertex], indices: &[u32]) {
-        match self.upload(vertices, indices) {
-            Some(buffers) => self.chunks.insert(pos, buffers),
-            None => self.chunks.remove(&pos),
-        };
+    pub fn set_chunk_mesh(&mut self, pos: ChunkPos, mesh: &ChunkMesh) {
+        let solid = self.upload(&mesh.solid.0, &mesh.solid.1);
+        let water = self.upload(&mesh.water.0, &mesh.water.1);
+        for (meshes, buffers) in [(&mut self.chunks, solid), (&mut self.water, water)] {
+            match buffers {
+                Some(buffers) => meshes.insert(pos, buffers),
+                None => meshes.remove(&pos),
+            };
+        }
     }
 
     /// Replaces the mesh of everything flying through the air.
@@ -444,6 +468,7 @@ impl Renderer {
     /// Frees the meshes of all other chunks.
     pub fn keep_chunks(&mut self, keep: impl Fn(ChunkPos) -> bool) {
         self.chunks.retain(|pos, _| keep(*pos));
+        self.water.retain(|pos, _| keep(*pos));
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -461,7 +486,8 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: &View) {
-        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight, counts } = *view;
+        let View { camera, sky, fog_end, selected, greyness, flash, bubble, eye_daylight, counts, water_time, under_water } =
+            *view;
         let uniform = CameraUniform {
             view_proj: camera.view_proj().to_cols_array_2d(),
             screen_to_direction: camera.screen_to_direction().to_cols_array_2d(),
@@ -481,6 +507,9 @@ impl Renderer {
             glow_strength: sky.glow_strength,
             bubble_pos: bubble.0.to_array(),
             bubble_radius: bubble.1,
+            water_time,
+            under_water: under_water as u32 as f32,
+            padding: [0.0; 2],
         };
         self.queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         let hotbar = hotbar::vertices(selected, counts, (self.config.width, self.config.height));
@@ -532,10 +561,18 @@ impl Renderer {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_bind_group(1, &self.texture_bind_group, &[]);
-            for mesh in self.chunks.values().chain(&self.debris) {
+            let draw = |pass: &mut wgpu::RenderPass, mesh: &MeshBuffers| {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            };
+            for mesh in self.chunks.values().chain(&self.debris) {
+                draw(&mut pass, mesh);
+            }
+            // After everything that can be seen through it.
+            pass.set_pipeline(&self.water_pipeline);
+            for mesh in self.water.values() {
+                draw(&mut pass, mesh);
             }
 
             pass.set_pipeline(&self.hotbar_pipeline);

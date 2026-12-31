@@ -20,6 +20,8 @@ struct Camera {
     glow_strength: f32,
     bubble_pos: vec3<f32>,
     bubble_radius: f32, // 0 if there is no time bubble
+    water_time: f32, // seconds, for the ripples; runs backwards with time
+    under_water: f32, // 1 if the player's eyes are
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
@@ -31,6 +33,12 @@ fn sky_color(direction: vec3<f32>) -> vec3<f32> {
     let towards_sun = max(dot(direction, camera.sun), 0.0);
     let glow = camera.glow_strength * pow(towards_sun, 4.0) * pow(1.0 - height, 3.0);
     return mix(base, camera.glow, glow);
+}
+
+// What everything fades into under water.
+fn murk_color() -> vec3<f32> {
+    let daylight = camera.eye_daylight * camera.eye_daylight;
+    return vec3<f32>(0.02, 0.13, 0.20) * (camera.light * daylight + 0.03);
 }
 
 fn drain_color(color: vec3<f32>) -> vec3<f32> {

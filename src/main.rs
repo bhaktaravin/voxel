@@ -20,6 +20,7 @@ mod terrain;
 mod textures;
 mod trees;
 mod chunk; 
+mod water;
 mod world;
 
 
@@ -90,6 +91,12 @@ const BUBBLE_RADIUS: f32 = 12.0;
 /// Seconds for a time bubble to grow or shrink.
 const BUBBLE_GROWTH: f32 = 0.3;
 
+/// Holes per second that water pours into.
+const POURING_SPEED: f32 = 400.0;
+
+/// How much faster the ripples on water move during time travel.
+const FAST_WATER: f32 = 3.0;
+
 /// Seconds for the world to lose its colour when time travel starts.
 const GREY_FADE: f32 = 0.25;
 
@@ -128,6 +135,11 @@ struct State {
     save: Option<Save>,
     history: History,
     explosions: Vec<Explosion>,
+    /// Holes that water is about to pour into, the next one last.
+    pouring: Vec<IVec3>,
+    /// How many of those are due, counting fractions.
+    pending_water: f32,
+    water_time: f32,
     debris: Debris,
     sound: Sound,
     /// Where the last explosion was, and the seconds of light left from it.
@@ -203,6 +215,9 @@ impl ApplicationHandler for App {
             save,
             history,
             explosions: Vec::new(),
+            pouring: Vec::new(),
+            pending_water: 0.0,
+            water_time: 0.0,
             debris: Debris::default(),
             sound: Sound::new(),
             flash: (Vec3::ZERO, 0.0),
@@ -282,6 +297,7 @@ impl ApplicationHandler for App {
                 let backwards = travel_in_time(state, dt);
                 update_bubble(state, dt);
                 update_explosions(state, dt);
+                pour_water(state, dt);
                 state.debris.update(if backwards { -dt } else { dt });
                 state.sound.set_backwards(backwards);
                 let travelling = state.travel_time > 0.0;
@@ -290,6 +306,12 @@ impl ApplicationHandler for App {
                     false if travelling || state.keys_down.contains(&KeyCode::KeyN) => FAST_SUN,
                     false => 1.0,
                 };
+                state.water_time += dt
+                    * match backwards {
+                        true => -FAST_WATER,
+                        false if travelling => FAST_WATER,
+                        false => 1.0,
+                    };
                 // Kept within one day, so it stays precise however long the game runs.
                 state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
                 state.session_age += dt;
@@ -316,6 +338,8 @@ impl ApplicationHandler for App {
                         .then(|| hotbar::BLOCKS.map(|block| state.history.inventory().available(block))),
                     greyness: state.greyness,
                     eye_daylight: state.eye_daylight,
+                    water_time: state.water_time,
+                    under_water: state.world.is_under_water(state.camera.position),
                     flash: (state.flash.0, state.flash.1 / FLASH_TIME),
                     // Grows quickly at first, then settles.
                     bubble: (
@@ -385,10 +409,18 @@ fn load_chunks(state: &mut State) {
     }
 }
 
-/// On the ground in the middle of the world.
+/// On the ground in the middle of the world, or on the nearest dry land in one direction if
+/// that is a lake.
 fn spawn_point(world: &mut World) -> Vec3 {
-    world.load((0, 0));
-    Vec3::new(0.5, world.surface(0, 0) as f32, 0.5)
+    let mut x = 0;
+    loop {
+        world.load(chunk_at(x, 0));
+        let ground = world.surface(x, 0);
+        if world.get(x, ground, 0) != Block::Water {
+            return Vec3::new(x as f32 + 0.5, ground as f32, 0.5);
+        }
+        x += 1;
+    }
 }
 
 /// Puts the player back where they were.
@@ -430,8 +462,7 @@ fn store_session(state: &mut State) {
 /// Rebuilds one chunk's mesh and sends it to the GPU.
 fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
     if let Some(chunk) = world.chunk(pos) {
-        let (vertices, indices) = mesh::chunk_mesh(world, pos, chunk);
-        renderer.set_chunk_mesh(pos, &vertices, &indices);
+        renderer.set_chunk_mesh(pos, &mesh::chunk_mesh(world, pos, chunk));
     }
 }
 
@@ -488,19 +519,48 @@ fn show_blast(state: &mut State, centre: Vec3) {
 
 fn update_explosions(state: &mut State, dt: f32) {
     let mut destroyed = Vec::new();
+    let mut craters = Vec::new();
     for explosion in &mut state.explosions {
         for pos in explosion.advance(dt) {
             // Another explosion or the player may have got to it first.
             let block = state.world.get(pos.x, pos.y, pos.z);
-            if block != Block::Air && !destroyed.contains(&pos) {
+            if !block.is_empty() && !destroyed.contains(&pos) {
                 let outwards = (pos.as_vec3() + 0.5 - explosion.centre).normalize_or(Vec3::Y);
                 state.debris.shatter(pos, block, outwards * 9.0 + Vec3::Y * 6.0, 1, 0.0);
                 destroyed.push(pos);
+                explosion.crater.push(pos);
             }
         }
     }
-    state.explosions.retain(|explosion| !explosion.is_over());
+    for explosion in state.explosions.extract_if(.., |explosion| explosion.is_over()) {
+        craters.push(explosion.centre.floor().as_ivec3());
+        craters.extend(explosion.crater);
+    }
     set_blocks(state, &destroyed, Block::Air, |_| Vec::new()); // blown to bits, so nothing to collect
+    let_water_in(state, &craters);
+}
+
+/// Has water pour into those of these holes that it can get to.
+fn let_water_in(state: &mut State, holes: &[IVec3]) {
+    let mut filling = water::holes_to_fill(&state.world, holes);
+    filling.reverse();
+    filling.append(&mut state.pouring); // what was going on already comes first
+    state.pouring = filling;
+}
+
+fn pour_water(state: &mut State, dt: f32) {
+    if state.pouring.is_empty() {
+        state.pending_water = 1.0; // so that a single hole fills at once
+        return;
+    }
+    state.pending_water += POURING_SPEED * dt;
+    let count = (state.pending_water as usize).min(state.pouring.len());
+    state.pending_water -= count as f32;
+    let mut holes = state.pouring.split_off(state.pouring.len() - count);
+    holes.reverse();
+    // The player may have put something there in the meantime.
+    holes.retain(|pos| state.world.get(pos.x, pos.y, pos.z) == Block::Air);
+    set_blocks(state, &holes, Block::Water, |_| Vec::new());
 }
 
 fn redraw_chunks(state: &mut State, chunks: impl IntoIterator<Item = ChunkPos>) {
@@ -527,6 +587,7 @@ fn open_bubble(state: &mut State) -> Option<Bubble> {
     state.bubble_shape = (centre, 0.0);
     // Whatever explosions in there were still going to do now never happens.
     state.explosions.retain(|explosion| explosion.centre.distance(centre) > BUBBLE_RADIUS);
+    state.pouring.retain(|pos| (pos.as_vec3() + 0.5).distance(centre) > BUBBLE_RADIUS);
     let plan = state.history.reversals(centre, BUBBLE_RADIUS);
     // What the player has already used elsewhere can't go back to where it came from, and
     // neither can anything that was there before it.
@@ -664,6 +725,7 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
     }
 
     state.explosions.clear(); // whatever they were still going to do now never happens
+    state.pouring.clear();
     // Before starting any sounds, because it decides which way they play.
     state.sound.set_backwards(back);
     if back {
@@ -717,6 +779,7 @@ fn break_block(state: &mut State) {
             true => vec![(item(broken), 1)],
             false => Vec::new(),
         });
+        let_water_in(state, &[hit.block]);
     }
 }
 
@@ -724,10 +787,12 @@ fn place_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
         let target = hit.block + hit.normal;
         let holder = state.world.get(hit.block.x, hit.block.y, hit.block.z);
-        if !holder.is_solid() || state.world.get(target.x, target.y, target.z) != Block::Air {
+        let replaced = state.world.get(target.x, target.y, target.z);
+        if !holder.is_solid() || !replaced.is_empty() {
             return; // nothing goes on a torch, or in its place
         }
         let block = match hotbar::BLOCKS[state.selected] {
+            Block::Torch(_) if replaced == Block::Water => return,
             Block::Torch(_) => match Facing::from_direction(hit.normal) {
                 Some(facing) => Block::Torch(facing),
                 None => return,

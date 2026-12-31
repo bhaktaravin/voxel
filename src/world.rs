@@ -7,6 +7,7 @@ use crate::{
     chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight,
     terrain::Terrain,
+    water,
 };
 
 /// A chunk's (x, z) position, counted in chunks rather than blocks.
@@ -113,6 +114,20 @@ impl World {
             .get(&chunk_at(x, z))
             .and_then(|chunk| chunk.try_get(x.rem_euclid(w), y, z.rem_euclid(d)))
             .unwrap_or(Block::Air)
+    }
+
+    /// Whether a point is below the surface of water.
+    pub fn is_under_water(&self, point: Vec3) -> bool {
+        let pos = point.floor().as_ivec3();
+        self.get(pos.x, pos.y, pos.z) == Block::Water
+            && (point.y - pos.y as f32 <= water::SURFACE || self.get(pos.x, pos.y + 1, pos.z) == Block::Water)
+    }
+
+    /// The height of the water's surface above a point in it, looking up a few blocks at most.
+    pub fn water_surface(&self, point: Vec3) -> Option<f32> {
+        let pos = point.floor().as_ivec3();
+        let highest = (pos.y..pos.y + 4).take_while(|y| self.get(pos.x, *y, pos.z) == Block::Water).last()?;
+        Some(highest as f32 + water::SURFACE)
     }
 
     /// One above the highest block in a column that keeps daylight out, if its chunk is loaded.

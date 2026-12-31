@@ -6,6 +6,7 @@ use crate::{
     chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight::SkyLight,
     textures::{self, Texture},
+    water,
     world::{ChunkPos, World},
 };
 
@@ -63,7 +64,7 @@ const FACE_UVS: [[f32; 2]; 4] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
 /// The texture on the side of a block facing `normal`, or `None` if the block is invisible.
 pub fn face_texture(block: Block, normal: [i32; 3]) -> Option<Texture> {
     match block {
-        Block::Air => None,
+        Block::Air | Block::Water => None, // water is drawn on its own
         Block::Stone => Some(Texture::Stone),
         Block::Dirt => Some(Texture::Dirt),
         Block::Grass => Some(match normal[1] {
@@ -156,15 +157,25 @@ pub fn add_cube(
     }
 }
 
+/// Vertices and the triangles between them.
+pub type Mesh = (Vec<Vertex>, Vec<u32>);
+
+pub struct ChunkMesh {
+    pub solid: Mesh,
+    /// Drawn after everything solid, because it is see-through.
+    pub water: Mesh,
+}
+
 /// Builds the visible surface of a chunk: a face is emitted only where a solid block
 /// touches air or a torch. Blocks on the chunk's border are checked against the neighbouring chunk
 /// in `world`. Vertex positions are world positions.
-pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vertex>, Vec<u32>) {
+pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> ChunkMesh {
     let sky_light = SkyLight::new(world, (cx, cz), chunk);
     let block_light = BlockLight::new(world, (cx, cz), chunk);
     let (origin_x, origin_z) = (cx * WIDTH as i32, cz * DEPTH as i32);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
+    let mut water = (Vec::new(), Vec::new());
     for y in 0..HEIGHT {
         for z in 0..DEPTH {
             for x in 0..WIDTH {
@@ -174,24 +185,34 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
                     add_torch(&mut vertices, &mut indices, corner.as_vec3(), facing);
                     continue;
                 }
+                let is_water = block == Block::Water;
+                // Lowers the surface, but not where there is more water on top.
+                let above = || chunk.try_get(x as i32, y as i32 + 1, z as i32).unwrap_or(Block::Air);
+                let height = if is_water && above() != Block::Water { water::SURFACE } else { 1.0 };
                 for face in &FACES {
-                    let Some(texture) = face_texture(block, face.normal) else { break };
+                    let texture = match face_texture(block, face.normal) {
+                        Some(texture) => texture,
+                        None if is_water => Texture::Stone, // not used
+                        None => break,
+                    };
                     let [nx, ny, nz] = face.normal;
                     let (nx, ny, nz) = (x as i32 + nx, y as i32 + ny, z as i32 + nz);
                     // Only border blocks need the slower lookup through the world.
                     let neighbour = chunk
                         .try_get(nx, ny, nz)
                         .unwrap_or_else(|| world.get(origin_x + nx, ny, origin_z + nz));
-                    if neighbour.is_solid() {
+                    if neighbour.is_solid() || (is_water && neighbour == Block::Water) {
                         continue; // hidden behind the neighbour
                     }
                     let daylight = sky_light.at(nx, ny, nz);
+                    let (vertices, indices) =
+                        if is_water { (&mut water.0, &mut water.1) } else { (&mut vertices, &mut indices) };
                     let base = vertices.len() as u32;
                     for ([corner_x, corner_y, corner_z], uv) in face.corners.into_iter().zip(FACE_UVS) {
                         vertices.push(Vertex {
                             position: [
                                 (origin_x + x as i32) as f32 + corner_x,
-                                y as f32 + corner_y,
+                                y as f32 + corner_y * height,
                                 (origin_z + z as i32) as f32 + corner_z,
                             ],
                             uv,
@@ -214,7 +235,7 @@ pub fn chunk_mesh(world: &World, (cx, cz): ChunkPos, chunk: &Chunk) -> (Vec<Vert
             }
         }
     }
-    (vertices, indices)
+    ChunkMesh { solid: (vertices, indices), water }
 }
 
 #[cfg(test)]
@@ -222,7 +243,7 @@ mod tests {
     use super::*;
 
     fn face_count(chunk: &Chunk) -> usize {
-        let (vertices, indices) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), chunk);
+        let (vertices, indices) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), chunk).solid;
         assert_eq!(vertices.len() / 4, indices.len() / 6);
         indices.len() / 6
     }
@@ -243,7 +264,7 @@ mod tests {
     fn grass_has_a_different_texture_on_each_kind_of_side() {
         let mut chunk = Chunk::new();
         chunk.set(5, 5, 5, Block::Grass);
-        let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk);
+        let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk).solid;
         for quad in vertices.chunks(4) {
             let all_at = |y: f32| quad.iter().all(|v| v.position[1] == y);
             let expected = if all_at(6.0) {
@@ -260,11 +281,24 @@ mod tests {
     }
 
     #[test]
+    fn water_is_separate_and_hides_nothing() {
+        let mut chunk = Chunk::new();
+        chunk.set(5, 5, 5, Block::Stone);
+        chunk.set(5, 6, 5, Block::Water);
+        chunk.set(5, 7, 5, Block::Water);
+        assert_eq!(face_count(&chunk), 6);
+        let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk).water;
+        assert_eq!(vertices.len() / 4, 4 + 4 + 1); // sides and the surface
+        let highest = vertices.iter().map(|vertex| vertex.position[1]).fold(0.0, f32::max);
+        assert_eq!(highest, 7.0 + water::SURFACE);
+    }
+
+    #[test]
     fn torches_hide_nothing_and_stay_within_their_block() {
         for facing in Facing::ALL {
             let mut chunk = Chunk::new();
             chunk.set(5, 5, 5, Block::Torch(facing));
-            let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk);
+            let (vertices, _) = chunk_mesh(&World::new(0, Vec::new()), (0, 0), &chunk).solid;
             assert_eq!(vertices.len(), 24);
             for vertex in vertices {
                 assert!(vertex.position.iter().all(|p| (5.0..=6.0).contains(p)), "{:?}", vertex.position);
@@ -283,7 +317,7 @@ mod tests {
             world.load(pos);
         }
         for pos in positions {
-            let (vertices, _) = chunk_mesh(&world, pos, world.chunk(pos).unwrap());
+            let (vertices, _) = chunk_mesh(&world, pos, world.chunk(pos).unwrap()).solid;
             // Blocks at the bottom are solid everywhere, so no side face there may lie on
             // the x = 0 or z = 0 planes where the four chunks meet.
             for quad in vertices.chunks(4).filter(|q| q.iter().all(|v| v.position[1] <= 1.0)) {

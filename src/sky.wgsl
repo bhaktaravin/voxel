@@ -45,5 +45,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let crater = fract(sin(dot(patch_pos, vec2<f32>(41.3, 17.7))) * 951.13) > 0.75;
         color = select(vec3<f32>(0.75, 0.80, 0.90), vec3<f32>(0.50, 0.54, 0.64), crater);
     }
+    if camera.under_water > 0.0 {
+        color = murk_color();
+    }
     return vec4<f32>(drain_color(color), 1.0);
 }

@@ -34,15 +34,10 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(block_tex, block_sampler, in.uv, in.texture);
-    // Horizontal distance only: chunks load in a circle around you, and the ground should stay
-    // clear when you look down from high up.
-    let away = length(in.world_pos.xz - camera.eye.xz);
-    let fog = smoothstep(camera.fog_start, camera.fog_end, away);
+// The light that falls on a surface.
+fn light_on(in: VertexOut) -> vec3<f32> {
     let nearness = saturate(1.0 - length(in.world_pos - camera.flash_pos) / 30.0);
-    let light = vec3<f32>(3.0, 2.2, 1.2) * camera.flash * nearness * nearness;
+    let flash = vec3<f32>(3.0, 2.2, 1.2) * camera.flash * nearness * nearness;
     let from_sky = camera.light * in.daylight * in.daylight;
     let glow = in.glow * in.glow;
     let from_blocks = vec3<f32>(1.0, 0.74, 0.44) * 1.4 * glow.x + vec3<f32>(0.30, 0.78, 1.0) * 1.2 * glow.y;
@@ -51,7 +46,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let lantern = vec3<f32>(1.0, 0.80, 0.55) * 1.1 * lantern_reach * lantern_reach * saturate(1.0 - 1.5 * max(from_sky.g, from_blocks.g));
     // Never completely black.
     let ambient = vec3<f32>(0.012, 0.013, 0.018);
-    var color = texel.rgb * (in.shade * (max(from_sky, from_blocks) + lantern + ambient) + light);
+    return in.shade * (max(from_sky, from_blocks) + lantern + ambient) + flash;
+}
+
+// How much of a surface is hidden by fog.
+fn fog_at(world_pos: vec3<f32>) -> f32 {
+    if camera.under_water > 0.0 {
+        return 1.0 - exp(-0.07 * distance(world_pos, camera.eye));
+    }
+    // Horizontal distance only: chunks load in a circle around you, and the ground should stay
+    // clear when you look down from high up.
+    return smoothstep(camera.fog_start, camera.fog_end, length(world_pos.xz - camera.eye.xz));
+}
+
+// Adds everything between a surface and the eye.
+fn seen_from_eye(surface: vec3<f32>, in: VertexOut) -> vec3<f32> {
+    var color = surface;
     if camera.bubble_radius > 0.0 {
         // Grey inside the time bubble, with a bright line where its edge meets the world.
         let outside = distance(in.world_pos, camera.bubble_pos) - camera.bubble_radius;
@@ -60,6 +70,48 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         color += vec3<f32>(0.15, 0.75, 1.0) * (1.0 - smoothstep(0.0, 0.25, abs(outside)));
     }
     // Underground, the distance fades into darkness instead of the sky.
-    let sky = sky_color(normalize(in.world_pos - camera.eye)) * max(in.daylight, camera.eye_daylight);
-    return vec4<f32>(drain_color(mix(color, sky, fog)), 1.0);
+    var far_away = sky_color(normalize(in.world_pos - camera.eye)) * max(in.daylight, camera.eye_daylight);
+    if camera.under_water > 0.0 {
+        far_away = murk_color();
+    }
+    return drain_color(mix(color, far_away, fog_at(in.world_pos)));
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(block_tex, block_sampler, in.uv, in.texture);
+    return vec4<f32>(seen_from_eye(texel.rgb * light_on(in), in), 1.0);
+}
+
+// How much a wave going in some direction tilts the surface.
+fn wave(spot: vec2<f32>, direction: vec2<f32>, speed: f32) -> vec2<f32> {
+    // Bent a little, so the crests aren't straight lines.
+    let bend = 1.3 * sin(dot(spot, direction.yx * vec2<f32>(0.23, -0.31)) + speed);
+    return normalize(direction) * sin(dot(spot, direction) + bend + camera.water_time * speed);
+}
+
+@fragment
+fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
+    let body = vec3<f32>(0.03, 0.17, 0.26) * light_on(in);
+    if camera.under_water > 0.0 {
+        return vec4<f32>(seen_from_eye(body * 2.0, in), 0.5);
+    }
+    // Waves in several directions, in pixels of the same size as those of the blocks. They
+    // calm down in the distance, where they would only flicker.
+    let spot = floor(in.world_pos.xz * 16.0) / 16.0;
+    let calm = 1.0 + distance(in.world_pos, camera.eye) / 30.0;
+    let slope = (wave(spot, vec2<f32>(0.9, 0.35), 1.1) + wave(spot, vec2<f32>(-0.55, 1.3), 1.5)
+        + wave(spot, vec2<f32>(1.9, -1.2), 1.9) + wave(spot, vec2<f32>(0.6, 2.9), 2.3)
+        + wave(spot, vec2<f32>(-3.7, -1.4), 2.9)) * 0.03 / calm;
+    let normal = normalize(vec3<f32>(slope.x, 1.0, slope.y));
+    let view = normalize(in.world_pos - camera.eye);
+    // The flatter you look at it, the more it is a mirror.
+    let mirror = 0.03 + 0.85 * pow(1.0 - saturate(-dot(view, normal)), 5.0);
+    var reflected = reflect(view, normal);
+    reflected.y = abs(reflected.y);
+    let daylight = in.daylight * in.daylight;
+    let sparkle = pow(max(dot(reflected, camera.sun), 0.0), 400.0) * camera.light * 2.0;
+    let color = mix(body, sky_color(reflected) * daylight, mirror) + sparkle * daylight;
+    let opacity = mix(0.65, 1.0, max(mirror, fog_at(in.world_pos)));
+    return vec4<f32>(seen_from_eye(color, in), opacity);
 }

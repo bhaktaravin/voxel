@@ -2,7 +2,7 @@
 
 use glam::{IVec2, IVec3, Vec3};
 
-use crate::{chunk::Block, terrain::hash, world::World};
+use crate::{terrain::hash, world::World};
 
 /// Furthest a block can be from the centre and still be destroyed.
 const RADIUS: f32 = 7.0;
@@ -17,6 +17,8 @@ pub struct Explosion {
     remaining: Vec<(f32, IVec3)>,
     /// How far from the centre it has got.
     reach: f32,
+    /// Everything it has destroyed so far.
+    pub crater: Vec<IVec3>,
 }
 
 impl Explosion {
@@ -31,7 +33,7 @@ impl Explosion {
                     let random = hash(hash(pos.y as u32, IVec2::new(pos.x, pos.z)), IVec2::ZERO) % 256;
                     let distance = offset.as_vec3().length();
                     if distance <= RADIUS - ROUGHNESS * random as f32 / 255.0
-                        && world.get(pos.x, pos.y, pos.z) != Block::Air
+                        && !world.get(pos.x, pos.y, pos.z).is_empty()
                     {
                         remaining.push((distance, pos));
                     }
@@ -39,7 +41,7 @@ impl Explosion {
             }
         }
         remaining.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Self { centre: centre.as_vec3() + 0.5, remaining, reach: 0.0 }
+        Self { centre: centre.as_vec3() + 0.5, remaining, reach: 0.0, crater: Vec::new() }
     }
 
     /// Lets time pass and returns the blocks destroyed meanwhile, nearest first.
@@ -57,6 +59,7 @@ impl Explosion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk::Block;
 
     #[test]
     fn destroys_a_rough_ball_from_the_inside_out() {

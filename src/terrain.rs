@@ -10,6 +10,8 @@ const BASE_HEIGHT: f32 = 64.0;
 /// How far the ground strays from the average in the flattest and the most rugged areas.
 const PLAINS_RELIEF: f32 = 8.0;
 const MOUNTAIN_RELIEF: f32 = 70.0;
+/// The height of the highest water. Lower land is a lake.
+pub const WATER_LEVEL: usize = 58;
 /// Mountains are bare stone from about this height up.
 const TREELESS_HEIGHT: f32 = 82.0;
 
@@ -51,8 +53,10 @@ impl Column {
     /// The block at height `y` in this column.
     pub fn block(&self, y: usize) -> Block {
         match self.top.checked_sub(y) {
+            None if y <= WATER_LEVEL => Block::Water,
             None => Block::Air,
             Some(_) if self.bare_stone => Block::Stone,
+            Some(0) if self.top < WATER_LEVEL => Block::Dirt, // the bottom of a lake
             Some(0) => Block::Grass,
             Some(1..=3) => Block::Dirt,
             Some(_) => Block::Stone,
