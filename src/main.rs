@@ -9,6 +9,7 @@ mod debris;
 mod explosion;
 mod font;
 mod garden;
+mod ghost;
 mod history;
 mod hotbar;
 mod inventory;
@@ -45,6 +46,7 @@ use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
 use explosion::Explosion;
 use garden::{Garden, Passing};
+use ghost::{Ghost, Pose};
 use history::{Event, Fall, History, Reversal};
 use inventory::{Change, item};
 use loader::{ChunkLoader, Step};
@@ -174,6 +176,7 @@ struct State {
     garden: Garden,
     weather: Weather,
     flock: Flock,
+    ghost: Ghost,
     sound: Sound,
     footsteps: Footsteps,
     /// Seconds until the next look for water nearby, and what was found.
@@ -412,6 +415,7 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
         garden,
         weather: Weather::new(seed, session.as_ref().map_or(0.0, |session| session.weather_time)),
         flock: Flock::default(),
+        ghost: Ghost::default(),
         sound,
         footsteps: Footsteps::default(),
         water_search: 0.0,
@@ -458,6 +462,7 @@ fn change_world(mut state: State, seed: u32) -> State {
     let State { window, mut renderer, sound, settings, .. } = state;
     renderer.keep_chunks(|_| false);
     renderer.set_moving_mesh(&Default::default());
+    renderer.set_ghost_mesh(&Default::default());
     sound.clear();
     let mut state = enter_world(seed, window, renderer, sound, settings);
     close_menu(&mut state); // straight into the game
@@ -481,6 +486,15 @@ fn live(state: &mut State, dt: f32) {
     } else {
         let bubble = state.bubble.is_some().then(|| (state.bubble_shape.0, bubble_radius(state)));
         state.flock.live(&state.world, dt, edits, bubble);
+    }
+    match (state.keys_down.contains(&KeyCode::KeyR), state.keys_down.contains(&KeyCode::KeyT)) {
+        (true, false) => state.ghost.rewind(dt, edits, state.travel_time),
+        (false, true) => state.ghost.advance(dt, edits, state.travel_time),
+        _ => {
+            let held = hotbar::BLOCKS[state.selected];
+            let pose = Pose::new(state.player.feet, state.camera.yaw, state.camera.pitch, held);
+            state.ghost.live(dt, pose, state.player.on_ground, edits, state.history.future());
+        }
     }
     state.debris.update(if backwards { -dt } else { dt });
     state.sound.set_backwards(backwards);
@@ -524,6 +538,7 @@ fn live(state: &mut State, dt: f32) {
     state.garden.mesh(&state.world, &mut moving, |pos| light(pos, daylight_at));
     state.weather.mesh(&mut moving, &state.world, state.camera.position, (state.bubble_shape.0, bubble_radius(state)));
     state.renderer.set_moving_mesh(&moving);
+    state.renderer.set_ghost_mesh(&state.ghost.mesh(&state.world));
     state.flash.1 = (state.flash.1 - dt).max(0.0);
 }
 
@@ -874,6 +889,7 @@ fn raise_trees(state: &mut State, falls: &[(usize, Fall)]) {
 /// Starts an explosion where the player is looking.
 fn explode(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE) {
+        state.ghost.reach_out();
         let explosion = Explosion::new(&state.world, hit.block);
         state.player.knock_back(explosion.centre, SHOCKWAVE_RANGE, SHOCKWAVE_SPEED);
         state.flock.knock_back(explosion.centre, SHOCKWAVE_RANGE, SHOCKWAVE_SPEED);
@@ -1125,8 +1141,8 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
     let back = state.keys_down.contains(&KeyCode::KeyR);
     let forward = state.keys_down.contains(&KeyCode::KeyT);
     let travelling = match (back, forward) {
-        (true, false) => state.history.has_past() || state.flock.has_past(),
-        (false, true) => state.history.has_future(),
+        (true, false) => state.history.has_past() || state.flock.has_past() || state.ghost.has_past(),
+        (false, true) => state.history.has_future() || state.ghost.has_future(),
         _ => false,
     };
 
@@ -1221,7 +1237,7 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
             state.history.redo().map(|(pos, block)| (pos, block, Event::Redo))
         };
         let Some((pos, block, event)) = step else {
-            state.pending_edits = 0.0; // only the sheep are still going back
+            state.pending_edits = 0.0; // only the sheep and the ghost still have somewhere to go
             break;
         };
         // Undoing leaves the index just past the present, redoing just before it.
@@ -1252,6 +1268,7 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
 fn break_block(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), REACH) {
         let block = state.world.get(hit.block.x, hit.block.y, hit.block.z);
+        state.ghost.reach_out();
         state.debris.shatter(hit.block, block, Vec3::Y * 2.0, 6, 0.0);
         state.sound.play(Effect::Break, hit.block.as_vec3() + 0.5, &state.camera, 0.0);
         let collects = !state.unlimited;
@@ -1285,6 +1302,7 @@ fn place_block(state: &mut State) {
         let Some(cost) = cost else { return };
         // Don't place blocks inside the player or a sheep. Torches and saplings aren't in the way.
         if !block.is_solid() || !(state.player.overlaps(target) || state.flock.is_in_the_way(target)) {
+            state.ghost.reach_out();
             state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
             set_blocks(state, &[target], block, |_| cost.clone());
         }

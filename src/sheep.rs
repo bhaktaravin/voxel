@@ -77,7 +77,7 @@ impl Pose {
 }
 
 /// The shortest way to turn from one direction to another.
-fn angle_between(from: f32, to: f32) -> f32 {
+pub fn angle_between(from: f32, to: f32) -> f32 {
     (to - from + PI).rem_euclid(TAU) - PI
 }
 

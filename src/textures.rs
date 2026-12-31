@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 19] = [
+pub const ALL: [Texture; 20] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -24,6 +24,7 @@ pub const ALL: [Texture; 19] = [
     Texture::Sapling,
     Texture::Rain,
     Texture::Snow,
+    Texture::GhostFace,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,7 +50,10 @@ pub enum Texture {
     /// Only for the hotbar.
     Sapling,
     Rain,
+    /// Plain white.
     Snow,
+    /// Only the top left corner is used, 7 by 7 pixels.
+    GhostFace,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -135,6 +139,11 @@ impl Texture {
             }
             Texture::Rain => ([150, 178, 214], 1.0),
             Texture::Snow => ([244, 248, 255], 1.0),
+            Texture::GhostFace => match (x, y) {
+                (1 | 5, 2..=3) => (EYE, 1.0),
+                (2..=4, 5) => (STONE, 1.0),
+                _ => Texture::Snow.color(x, y),
+            },
             // Slanted facets with bright edges between them.
             Texture::Crystal => match (x + y * 2) % 8 {
                 0 => (CRYSTAL_EDGE, 1.0),

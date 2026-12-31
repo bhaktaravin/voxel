@@ -126,6 +126,11 @@ impl History {
         self.edits[..self.now].iter().map(|edit| (edit.pos, edit.block))
     }
 
+    /// The edits that were undone and can be redone, soonest first.
+    pub fn future(&self) -> impl Iterator<Item = (IVec3, Block)> {
+        self.edits[self.now..].iter().map(|edit| (edit.pos, edit.block))
+    }
+
     /// Edit number `index` with the block it replaced, where `None` means the original one.
     pub fn edit_at(&self, index: usize) -> (IVec3, Block, Option<Block>) {
         let edit = &self.edits[index];

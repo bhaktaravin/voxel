@@ -12,7 +12,7 @@ struct VertexIn {
 };
 
 struct VertexOut {
-    @builtin(position) clip_pos: vec4<f32>,
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) @interpolate(flat) texture: u32,
     @location(2) shade: f32,
@@ -114,4 +114,22 @@ fn fs_water(in: VertexOut) -> @location(0) vec4<f32> {
     let color = mix(body, sky_color(reflected) * daylight, mirror) + sparkle * daylight;
     let opacity = mix(0.65, 1.0, max(mirror, fog_at(in.world_pos)));
     return vec4<f32>(seen_from_eye(color, in), opacity);
+}
+
+// Your past self, and the blocks it places. It shines by itself and keeps its colour when the
+// world turns grey.
+@fragment
+fn fs_ghost(in: VertexOut) -> @location(0) vec4<f32> {
+    let texel = textureSample(block_tex, block_sampler, in.uv, in.texture).rgb;
+    let grey = dot(texel, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let shimmer = 0.9 + 0.1 * sin(in.world_pos.y * 40.0 - camera.water_time * 5.0);
+    // Brighter than what it is made of, so that dark blocks stand out too.
+    let color = (0.35 + 0.65 * mix(vec3<f32>(sqrt(grey)), texel, 0.35)) * vec3<f32>(0.45, 0.85, 1.15) * in.shade * in.glow.y * shimmer;
+    // Not in your face when it is where you are.
+    let nearness = smoothstep(0.8, 2.2, distance(in.world_pos, camera.eye));
+    let opacity = 0.62 * in.glow.x * nearness * (1.0 - fog_at(in.world_pos));
+    if opacity < 0.01 {
+        discard;
+    }
+    return vec4<f32>(color, opacity);
 }

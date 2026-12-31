@@ -93,6 +93,8 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
+    /// Finds the nearest surface of the ghost, and draws only that.
+    ghost_pipelines: [wgpu::RenderPipeline; 2],
     sky_pipeline: wgpu::RenderPipeline,
     crosshair_pipeline: wgpu::RenderPipeline,
     ui_pipeline: wgpu::RenderPipeline,
@@ -104,6 +106,7 @@ pub struct Renderer {
     /// The water in each chunk that has any.
     water: HashMap<ChunkPos, MeshBuffers>,
     moving: Option<MeshBuffers>,
+    ghost: Option<MeshBuffers>,
     /// Whether the processor does all the drawing, for lack of a graphics driver.
     pub is_slow: bool,
 }
@@ -258,7 +261,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&camera_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let create_pipeline = |label, fragment_shader, blend, cull_mode| {
+        let create_pipeline = |label, fragment_shader, blend, cull_mode, write_mask, depth_compare| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -274,7 +277,7 @@ impl Renderer {
                     targets: &[Some(wgpu::ColorTargetState {
                         format: config.format,
                         blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask,
                     })],
                     compilation_options: Default::default(),
                 }),
@@ -287,7 +290,7 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    depth_compare: Some(depth_compare),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -297,11 +300,21 @@ impl Renderer {
             })
         };
         // Skips faces pointing away from the camera.
+        let (all, less) = (wgpu::ColorWrites::ALL, wgpu::CompareFunction::Less);
+        let back = Some(wgpu::Face::Back);
         let pipeline =
-            create_pipeline("block pipeline", "fs_main", wgpu::BlendState::REPLACE, Some(wgpu::Face::Back));
+            create_pipeline("block pipeline", "fs_main", wgpu::BlendState::REPLACE, back, all, less);
         // The surface of water can also be seen from below.
         let water_pipeline =
-            create_pipeline("water pipeline", "fs_water", wgpu::BlendState::ALPHA_BLENDING, None);
+            create_pipeline("water pipeline", "fs_water", wgpu::BlendState::ALPHA_BLENDING, None, all, less);
+        // In two steps, so that its arms can't be seen through its body.
+        let ghost_pipelines = [
+            ("ghost depth pipeline", wgpu::ColorWrites::empty(), less),
+            ("ghost pipeline", all, wgpu::CompareFunction::Equal),
+        ]
+        .map(|(label, write_mask, compare)| {
+            create_pipeline(label, "fs_ghost", wgpu::BlendState::ALPHA_BLENDING, back, write_mask, compare)
+        });
 
         // The sky and things drawn over the world take part in the same pass but ignore its depth.
         let overlay_depth = wgpu::DepthStencilState {
@@ -431,6 +444,7 @@ impl Renderer {
             depth_view,
             pipeline,
             water_pipeline,
+            ghost_pipelines,
             sky_pipeline,
             crosshair_pipeline,
             ui_pipeline,
@@ -441,6 +455,7 @@ impl Renderer {
             chunks: HashMap::new(),
             water: HashMap::new(),
             moving: None,
+            ghost: None,
             is_slow: info.device_type == wgpu::DeviceType::Cpu,
         })
     }
@@ -460,6 +475,11 @@ impl Renderer {
     /// Replaces the mesh of everything that moves: debris and sheep.
     pub fn set_moving_mesh(&mut self, (vertices, indices): &Mesh) {
         self.moving = self.upload(vertices, indices);
+    }
+
+    /// Replaces the mesh of the see-through figure of your past self.
+    pub fn set_ghost_mesh(&mut self, (vertices, indices): &Mesh) {
+        self.ghost = self.upload(vertices, indices);
     }
 
     /// Returns `None` if there is nothing to draw.
@@ -599,6 +619,13 @@ impl Renderer {
             pass.set_pipeline(&self.water_pipeline);
             for mesh in self.water.values() {
                 draw(&mut pass, mesh);
+            }
+
+            if let Some(ghost) = &self.ghost {
+                for pipeline in &self.ghost_pipelines {
+                    pass.set_pipeline(pipeline);
+                    draw(&mut pass, ghost);
+                }
             }
 
             pass.set_pipeline(&self.ui_pipeline);

@@ -12,6 +12,8 @@ explosions, and a key that rewinds time.
 - **Time travel.** Hold R and everything you have built or destroyed plays backwards,
   all the way to your first block. Debris flies back into place, explosions are heard in
   reverse and the sun moves backwards. Hold T to go forward again.
+- **Your past self.** When you rewind, a see-through figure walks back along the path you took, for
+  up to five minutes. Let go, and it does everything again beside you, while you do something else.
 - **Time bubbles.** Hold B to rewind only the area you are looking at, while the rest of the
   world stays in the present.
 - **Explosions** with flying debris, light and a shockwave that throws you back.
@@ -149,6 +151,7 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `worlds.rs` | Finds, names and makes worlds |
 | `player.rs` | Movement and collision |
 | `sheep.rs` | What sheep do, and their way back in time |
+| `ghost.rs` | Remembers how you moved, and shows your past self |
 | `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
 | `session.rs` | Stores where you are, to carry on from there |
@@ -171,6 +174,7 @@ Run the tests with `cargo test`.
 - Sheep are not saved. They are back where they started the next time you play, or when you
   return from far away.
 - Water only flows into holes you make, so opening up a cave next to a lake doesn't flood it.
+- Your past self isn't saved either, and only remembers what you did since you started playing.
 
 ## Licence
 
