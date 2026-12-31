@@ -508,7 +508,7 @@ fn draw(mesh: &mut Mesh, pose: &Pose, light: (f32, Glow)) {
     let mut part = |low: [f32; 3], high: [f32; 3], joint: Vec3, tilt: f32, skin: fn([i32; 3]) -> Texture| {
         let bend = Quat::from_rotation_x(tilt);
         let place = |point: Vec3| pose.feet + turn * (joint + bend * point);
-        mesh::add_box(mesh, Vec3::from(low), Vec3::from(high), place, turn * bend, light, skin);
+        mesh::add_box(mesh, Vec3::from(low), Vec3::from(high), place, turn * bend, light, |normal| Some(skin(normal)));
     };
     let head = |normal: [i32; 3]| match normal {
         [0, 0, -1] => Texture::SheepFace,

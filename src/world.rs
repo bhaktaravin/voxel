@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use glam::{IVec3, Vec3};
+use glam::{IVec2, IVec3, Vec3};
 
 use crate::{
     blocklight::Light,
     chunk::{Block, Chunk, DEPTH, Facing, HEIGHT, WIDTH},
     skylight,
     terrain::Terrain,
+    trees::{self, Tree},
     water,
 };
 
@@ -89,6 +90,11 @@ impl World {
     /// Frees the memory used by `original`.
     pub fn forget_originals(&mut self) {
         self.originals.clear();
+    }
+
+    /// The trees that grew in an area, whether or not they still stand.
+    pub fn trees_in(&self, min: IVec2, max: IVec2) -> Vec<Tree> {
+        trees::trees_in(&self.terrain, min, max)
     }
 
     pub fn unload_except(&mut self, keep: impl Fn(&ChunkPos) -> bool) {

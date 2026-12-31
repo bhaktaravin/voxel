@@ -73,11 +73,24 @@ fn tree_in_cell(terrain: &Terrain, cell: IVec2) -> Option<Tree> {
 }
 
 impl Tree {
+    /// The blocks of the trunk, lowest first.
+    pub fn trunk(&self) -> impl Iterator<Item = IVec3> {
+        (0..self.trunk_height).map(|y| self.base + IVec3::Y * y)
+    }
+
+    /// The area the tree covers, as x and z.
+    pub fn min(&self) -> IVec2 {
+        IVec2::new(self.base.x, self.base.z) - REACH
+    }
+
+    pub fn max(&self) -> IVec2 {
+        IVec2::new(self.base.x, self.base.z) + REACH
+    }
+
     /// Every block of the tree. Leaves give way to anything already there, including the
     /// wood of other trees.
     pub fn blocks(&self) -> Vec<(IVec3, Block)> {
-        let mut blocks: Vec<_> =
-            (0..self.trunk_height).map(|y| (self.base + IVec3::Y * y, Block::Wood)).collect();
+        let mut blocks: Vec<_> = self.trunk().map(|pos| (pos, Block::Wood)).collect();
         let crown = self.base + IVec3::Y * self.trunk_height; // just above the trunk
         // Two wide layers around the upper trunk, then two narrow ones.
         for (y, radius) in [(-3, REACH), (-2, REACH), (-1, 1), (0, 1)] {

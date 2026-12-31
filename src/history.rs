@@ -1,6 +1,6 @@
 //! The timeline of the player's edits, which can be played backwards and forwards.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use glam::{IVec3, Vec3};
 
@@ -8,6 +8,17 @@ use crate::{
     chunk::Block,
     inventory::{Change, Inventory},
 };
+
+/// A tree falling over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Fall {
+    /// The block that was cut away under it.
+    pub foot: IVec3,
+    /// Where it falls, in degrees from east to south.
+    pub heading: i32,
+    /// How many edits take away its blocks.
+    pub edits: usize,
+}
 
 /// Something that happened to the timeline. The save file is a list of these.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,6 +30,8 @@ pub enum Event {
     Revert(IVec3, Block),
     /// The next edit is the first of an explosion, at its centre.
     Blast,
+    /// The next few edits are the blocks of a tree that falls over.
+    Fell(Fall),
     /// The next edit also changes how many of a block the player has. There can be several of
     /// these for one edit.
     Item(Block, i32),
@@ -35,6 +48,8 @@ struct Edit {
     previous: Option<usize>,
     /// Whether an explosion began with this edit.
     is_blast: bool,
+    /// The falling tree it belongs to, and the index of that tree's first edit.
+    fall: Option<(usize, Fall)>,
     /// The edit this position now looks as it did after: usually this one, but an earlier one
     /// for a revert. `None` means the original block.
     state: Option<usize>,
@@ -62,6 +77,8 @@ pub struct History {
     latest: HashMap<IVec3, usize>,
     /// Whether the next edit will be the first of an explosion.
     blast_is_next: bool,
+    /// The tree whose edits are being added.
+    next_fall: Option<(usize, Fall)>,
     /// The `items` of the next edit.
     next_items: Vec<Change>,
     /// What the player has at the current point in time.
@@ -76,6 +93,7 @@ impl History {
                 Event::Edit(pos, block) => history.edit(*pos, *block),
                 Event::Revert(pos, block) => history.revert(*pos, *block),
                 Event::Blast => history.blast(),
+                Event::Fell(fall) => history.fell(*fall),
                 Event::Item(block, change) => history.item(*block, *change),
                 Event::Undo => _ = history.undo(),
                 Event::Redo => _ = history.redo(),
@@ -108,6 +126,33 @@ impl History {
         self.blast_is_next = true;
     }
 
+    /// Announces that the next edits are the blocks of a falling tree.
+    pub fn fell(&mut self, fall: Fall) {
+        self.next_fall = Some((self.now, fall));
+    }
+
+    /// The falling tree that begins with edit number `index`.
+    pub fn fall_at(&self, index: usize) -> Option<Fall> {
+        self.edits.get(index)?.fall.filter(|(first, _)| *first == index).map(|(_, fall)| fall)
+    }
+
+    /// The edits of the falling tree that begins with edit number `first`.
+    pub fn fall_edits(&self, first: usize) -> Range<usize> {
+        let belongs = |edit: &&Edit| edit.fall.is_some_and(|(start, _)| start == first);
+        first..first + self.edits[first..].iter().take_while(belongs).count()
+    }
+
+    /// The trees that fell just before edit number `index` with nothing in between, latest first,
+    /// and the index of the first edit of each.
+    pub fn falls_before(&self, mut index: usize) -> Vec<(usize, Fall)> {
+        let mut falls = Vec::new();
+        while let Some(fall) = index.checked_sub(1).and_then(|last| self.edits[last].fall) {
+            falls.push(fall);
+            index = fall.0;
+        }
+        falls
+    }
+
     /// Announces that the next edit also changes how many of a block the player has.
     pub fn item(&mut self, block: Block, change: i32) {
         self.next_items.push((block, change));
@@ -135,6 +180,7 @@ impl History {
     /// Adds an edit that takes back the last one in this position that still stands. `block` is
     /// what was there before it. The player gets back what it used up, and loses what it gave.
     pub fn revert(&mut self, pos: IVec3, block: Block) {
+        self.next_fall = None;
         if let Some(standing) = self.standing_edit(pos) {
             self.next_items = self.edits[standing].items.iter().map(|(item, change)| (*item, -change)).collect();
             self.push(pos, block, self.state_before(standing));
@@ -144,6 +190,11 @@ impl History {
     /// The last edit in a position that hasn't been taken back by a revert.
     pub fn standing_edit(&self, pos: IVec3) -> Option<usize> {
         self.edits[*self.latest.get(&pos)?].state
+    }
+
+    /// Whether the last change here that still stands replaced the original block.
+    pub fn is_first_change(&self, pos: IVec3) -> bool {
+        self.standing_edit(pos).is_some_and(|index| self.state_before(index).is_none())
     }
 
     fn state_before(&self, index: usize) -> Option<usize> {
@@ -172,17 +223,19 @@ impl History {
         self.edits.truncate(self.now);
         let previous = self.latest.insert(pos, self.now);
         let is_blast = std::mem::take(&mut self.blast_is_next);
+        let fall = self.next_fall.filter(|(first, fall)| self.now < first + fall.edits);
         let items = std::mem::take(&mut self.next_items);
         for change in &items {
             self.inventory.add(*change);
         }
-        self.edits.push(Edit { pos, block, previous, is_blast, state, items });
+        self.edits.push(Edit { pos, block, previous, is_blast, fall, state, items });
         self.now += 1;
     }
 
     /// Goes back by one edit. Returns the position it changed and the block an earlier edit
     /// had put there, or `None` in its place if the block was still the original one.
     pub fn undo(&mut self) -> Option<(IVec3, Option<Block>)> {
+        self.next_fall = None;
         self.now = self.now.checked_sub(1)?;
         let Edit { pos, previous, .. } = self.edits[self.now];
         for (item, change) in &self.edits[self.now].items {
@@ -197,6 +250,7 @@ impl History {
 
     /// Goes forward by one edit and returns it.
     pub fn redo(&mut self) -> Option<(IVec3, Block)> {
+        self.next_fall = None;
         let edit = self.edits.get(self.now)?;
         let Edit { pos, block, .. } = *edit;
         for change in &edit.items {
@@ -237,6 +291,28 @@ mod tests {
         let events = [Edit(A, Block::Stone), Blast, Edit(A, Block::Air), Edit(B, Block::Air), Undo, Redo];
         let history = History::from_events(&events);
         assert_eq!([0, 1, 2].map(|index| history.is_blast(index)), [false, true, false]);
+    }
+
+    #[test]
+    fn the_edits_of_a_falling_tree_belong_together() {
+        use Event::*;
+        let fall = |edits| Fall { foot: A, heading: 90, edits };
+        let air = |pos| Edit(pos, Block::Air);
+        let events = [air(A), Fell(fall(2)), air(B), air(B + 1), Fell(fall(1)), air(B + 2), air(B + 3)];
+        let mut history = History::from_events(&events);
+        assert_eq!([0, 1, 2, 3, 4].map(|index| history.fall_at(index).is_some()), [false, true, false, true, false]);
+        assert_eq!((history.fall_edits(1), history.fall_edits(3)), (1..3, 3..4));
+        assert_eq!(history.falls_before(5), []);
+        assert_eq!(history.falls_before(4), [(3, fall(1)), (1, fall(2))]);
+        assert_eq!(history.falls_before(0), []);
+        // They still do after going back and forth, but nothing new joins them.
+        for _ in 0..4 {
+            history.undo();
+        }
+        history.redo();
+        assert_eq!(history.fall_edits(1), 1..3);
+        history.edit(B, Block::Stone);
+        assert_eq!(history.fall_edits(1), 1..2);
     }
 
     #[test]

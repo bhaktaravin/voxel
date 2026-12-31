@@ -23,6 +23,7 @@ mod sheep;
 mod sound;
 mod terrain;
 mod textures;
+mod timber;
 mod trees;
 mod ui;
 mod chunk; 
@@ -40,7 +41,7 @@ use glam::{IVec3, Vec3};
 use daylight::{DAY_LENGTH, Sky};
 use debris::Debris;
 use explosion::Explosion;
-use history::{Event, History, Reversal};
+use history::{Event, Fall, History, Reversal};
 use inventory::{Change, item};
 use loader::{ChunkLoader, Step};
 use menu::{Action, Menu};
@@ -53,6 +54,7 @@ use settings::Settings;
 use sheep::Flock;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
+use timber::{Crash, Timber};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
@@ -156,6 +158,7 @@ struct State {
     pending_water: f32,
     water_time: f32,
     debris: Debris,
+    timber: Timber,
     flock: Flock,
     sound: Sound,
     footsteps: Footsteps,
@@ -391,6 +394,7 @@ fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound,
         pending_water: 0.0,
         water_time: 0.0,
         debris: Debris::default(),
+        timber: Timber::default(),
         flock: Flock::default(),
         sound,
         footsteps: Footsteps::default(),
@@ -463,6 +467,10 @@ fn live(state: &mut State, dt: f32) {
     }
     state.debris.update(if backwards { -dt } else { dt });
     state.sound.set_backwards(backwards);
+    for crash in state.timber.update(dt, backwards.then_some(state.travel_time)) {
+        state.sound.play(Effect::Crash, crash.centre, &state.camera, 0.0);
+        scatter_leaves(state, &crash, 0.0);
+    }
     make_noises(state, dt);
     let travelling = state.travel_time > 0.0;
     let sun_speed = match backwards {
@@ -492,6 +500,7 @@ fn live(state: &mut State, dt: f32) {
     };
     let mut moving = state.debris.mesh(|pos| light(pos, |_, _| 0.3)); // there can be a lot of it
     state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
+    state.timber.mesh(&mut moving, |pos| light(pos, |_, _| 0.5));
     state.renderer.set_moving_mesh(&moving);
     state.flash.1 = (state.flash.1 - dt).max(0.0);
 }
@@ -711,6 +720,69 @@ fn set_blocks(state: &mut State, positions: &[IVec3], block: Block, items: impl 
     redraw_chunks(state, changed);
 }
 
+/// Lets trees fall whose trunk was just cut in one of these places. `away` is where from.
+fn fell_trees(state: &mut State, cuts: &[IVec3], away: Vec3, collects: bool) {
+    for tree in timber::cut_trees(&state.world, &state.history, cuts) {
+        let Some((foot, mut blocks)) = timber::loose_part(&mut state.world, &state.history, &tree) else { continue };
+        // Torches on it fall off. They go first, so that going back in time they return last.
+        let torches: Vec<_> = blocks
+            .iter()
+            .flat_map(|(pos, _)| state.world.torches_on(*pos))
+            .map(|pos| (pos, state.world.get(pos.x, pos.y, pos.z)))
+            .collect();
+        for (pos, torch) in &torches {
+            state.debris.shatter(*pos, *torch, Vec3::Y * 2.0, 3, 0.0);
+        }
+        blocks.splice(0..0, torches);
+        blocks.retain(|(pos, _)| is_valid_height(pos.y));
+        let direction = foot.as_vec3() + 0.5 - away;
+        let fall = Fall { foot, heading: timber::heading(direction), edits: blocks.len() };
+        let id = state.history.past().len();
+        state.history.fell(fall);
+        record(state, Event::Fell(fall));
+        let positions: Vec<_> = blocks.iter().map(|(pos, _)| *pos).collect();
+        set_blocks(state, &positions, Block::Air, |block| match block {
+            Block::Wood | Block::Torch(_) if collects => vec![(item(block), 1)],
+            _ => Vec::new(),
+        });
+        drop_tree(state, id, fall, blocks, 0.0);
+    }
+    state.world.forget_originals();
+}
+
+/// Shows a tree that began to fall this many seconds ago.
+fn drop_tree(state: &mut State, id: usize, fall: Fall, mut blocks: Vec<(IVec3, Block)>, age: f32) -> Option<Crash> {
+    blocks.retain(|(_, block)| matches!(block, Block::Wood | Block::Leaves));
+    (!blocks.is_empty()).then(|| state.timber.add(id, fall, blocks, &state.world, age))
+}
+
+/// Leaves flying up where a tree hit the ground this many seconds ago.
+fn scatter_leaves(state: &mut State, crash: &Crash, age: f32) {
+    for pos in crash.leaves.iter().step_by(2) {
+        state.debris.shatter(*pos, Block::Leaves, Vec3::Y * 4.0, 1, age);
+    }
+}
+
+/// Gets trees ready to stand up that have long been gone.
+fn raise_trees(state: &mut State, falls: &[(usize, Fall)]) {
+    for (id, fall) in falls {
+        if state.timber.age(*id).is_some() {
+            continue;
+        }
+        let blocks = state.history.fall_edits(*id).map(|index| {
+            let (pos, _, previous) = state.history.edit_at(index);
+            (pos, previous.unwrap_or_else(|| state.world.original(pos)))
+        });
+        let blocks = blocks.collect();
+        if let Some(crash) = drop_tree(state, *id, *fall, blocks, timber::LIFE) {
+            // Its noise and leaves come first, to be over when it leaves the ground.
+            let time_left = timber::rise_time(state.travel_time, timber::LIFE - timber::FALL_TIME);
+            state.sound.play(Effect::Crash, crash.centre, &state.camera, time_left);
+            scatter_leaves(state, &crash, time_left);
+        }
+    }
+}
+
 /// Starts an explosion where the player is looking.
 fn explode(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE) {
@@ -749,11 +821,15 @@ fn update_explosions(state: &mut State, dt: f32) {
         }
     }
     for explosion in state.explosions.extract_if(.., |explosion| explosion.is_over()) {
-        craters.push(explosion.centre.floor().as_ivec3());
-        craters.extend(explosion.crater);
+        let mut crater = explosion.crater;
+        crater.push(explosion.centre.floor().as_ivec3());
+        craters.push((explosion.centre, crater));
     }
     set_blocks(state, &destroyed, Block::Air, |_| Vec::new()); // blown to bits, so nothing to collect
-    let_water_in(state, &craters);
+    for (centre, crater) in &craters {
+        fell_trees(state, crater, *centre, false);
+    }
+    let_water_in(state, &craters.into_iter().flat_map(|(_, crater)| crater).collect::<Vec<_>>());
 }
 
 /// Has water pour into those of these holes that it can get to.
@@ -921,6 +997,19 @@ fn travel_speed(seconds: f32) -> f32 {
 fn send_debris_home(state: &mut State) {
     let (mut left, mut undone_at) = state.debris_queue.unwrap_or((state.history.past().len(), 0.0));
     while left > 0 && undone_at < state.travel_time + debris::LIFE {
+        // Trees first take their time to stand up.
+        let falls = state.history.falls_before(left);
+        if let Some((first, _)) = falls.last() {
+            for (id, _) in &falls {
+                let upright_at = match state.timber.age(*id) {
+                    Some(age) => state.travel_time + timber::rise_time(state.travel_time, age),
+                    None => undone_at + timber::rise_time(undone_at, timber::LIFE),
+                };
+                undone_at = undone_at.max(upright_at);
+            }
+            left = *first;
+            continue;
+        }
         left -= 1;
         let (pos, block, previous) = state.history.edit_at(left);
         let time_left = (undone_at - state.travel_time).max(0.0);
@@ -970,6 +1059,39 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
     state.pending_edits += travel_speed(state.travel_time) * dt;
     let mut changed = HashSet::new();
     while state.pending_edits >= 1.0 {
+        let now = state.history.past().len();
+        if back {
+            let falls = state.history.falls_before(now);
+            raise_trees(state, &falls);
+            if let Some((id, _)) = falls.first() {
+                if state.timber.age(*id).is_some_and(|age| age > 0.0) {
+                    state.pending_edits = 1.0; // goes on once the tree is upright
+                    break;
+                }
+                for _ in state.history.fall_edits(*id) {
+                    if let Some((pos, block)) = state.history.undo() {
+                        let block = block.unwrap_or_else(|| state.world.original(pos));
+                        changed.extend(state.world.set(pos, block));
+                        record(state, Event::Undo);
+                    }
+                }
+                state.timber.remove(*id);
+                state.pending_edits -= 1.0;
+                continue;
+            }
+        } else if let Some(fall) = state.history.fall_at(now) {
+            let mut blocks = Vec::new();
+            for _ in state.history.fall_edits(now) {
+                if let Some((pos, block)) = state.history.redo() {
+                    blocks.push((pos, state.world.get(pos.x, pos.y, pos.z)));
+                    changed.extend(state.world.set(pos, block));
+                    record(state, Event::Redo);
+                }
+            }
+            drop_tree(state, now, fall, blocks, 0.0);
+            state.pending_edits -= 1.0;
+            continue;
+        }
         state.pending_edits -= 1.0;
         let step = if back {
             state.history.undo().map(|(pos, block)| {
@@ -1017,6 +1139,7 @@ fn break_block(state: &mut State) {
             true => vec![(item(broken), 1)],
             false => Vec::new(),
         });
+        fell_trees(state, &[hit.block], state.player.feet, collects);
         let_water_in(state, &[hit.block]);
     }
 }

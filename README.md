@@ -27,6 +27,8 @@ explosions, and a key that rewinds time.
 - **Collecting blocks.** You keep the blocks you break and build with what you have. When you
   are out of torches, coal turns into four of them. Blocks destroyed by explosions are gone, and
   rewinding takes back what you collected. Press C to build without limits instead.
+- **Falling trees.** Cut the trunk and the tree topples over, away from you, and you get its wood.
+  When you rewind, it stands up again. Wood you placed yourself stays where it is.
 - **Sounds** of wind, lapping water, footsteps, splashes and sheep, which play backwards when
   time does.
 - **As many worlds as you like**, each with its own landscape. Press Esc and choose Worlds.
@@ -141,6 +143,7 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
 | `session.rs` | Stores where you are, to carry on from there |
+| `timber.rs` | Decides which part of a tree falls, and how |
 | `explosion.rs`, `debris.rs` | Things that go boom |
 | `sound.rs`, `noises.rs` | Computes and mixes the sounds, and decides when you hear steps, wind and water |
 
@@ -157,7 +160,6 @@ Run the tests with `cargo test`.
 - Sheep are not saved. They are back where they started the next time you play, or when you
   return from far away.
 - Water only flows into holes you make, so opening up a cave next to a lake doesn't flood it.
-- Leaves stay in the air when their tree is cut down.
 
 ## Licence
 

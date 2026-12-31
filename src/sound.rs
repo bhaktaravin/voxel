@@ -40,10 +40,12 @@ pub enum Effect {
     StepWood,
     Splash,
     Bleat,
+    /// A tree hitting the ground.
+    Crash,
 }
 
 impl Effect {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Boom,
         Self::Break,
         Self::Place,
@@ -52,6 +54,7 @@ impl Effect {
         Self::StepWood,
         Self::Splash,
         Self::Bleat,
+        Self::Crash,
     ];
 
     /// Versions of the sound that differ a little, to be used in turn.
@@ -66,6 +69,7 @@ impl Effect {
             Self::StepWood => make(4, |n| footstep(n + 20, 1100.0, 210.0, 0.9)),
             Self::Splash => make(3, splash),
             Self::Bleat => make(4, bleat),
+            Self::Crash => make(2, crash),
         }
     }
 
@@ -392,6 +396,20 @@ fn thud() -> Vec<f32> {
         dull += (noise(3, i) - dull) * 0.1;
         let knock = (TAU * 130.0 * t).sin() * 0.6 + dull * 1.2;
         knock * (t / 0.002).min(1.0) * (-t * 32.0).exp()
+    })
+}
+
+/// A heavy thump and a rustle of leaves.
+fn crash(n: u32) -> Vec<f32> {
+    let (mut low, mut leaves, mut rumble) = (LowPass(0.0), LowPass(0.0), LowPass(0.0));
+    synthesize(0.9, |i, t| {
+        let thump = (TAU * (48.0 * t - 6.0 * t * t)).sin() * 0.6 + low.next(noise(400 + n, i), 220.0) * 2.0;
+        let hiss = leaves.next(noise(410 + n, i), 3200.0);
+        // Twigs snapping, many at first.
+        let crackle = 0.35 + 0.65 * noise(420 + n, i / 700).abs();
+        let rustle = (hiss - rumble.next(hiss, 500.0)) * crackle * (-t * 5.0).exp() * 0.8;
+        let fade_out = ((0.9 - t) / 0.1).min(1.0);
+        (thump * (-t * 9.0).exp() + rustle) * (t / 0.004).min(1.0) * fade_out * 0.8
     })
 }
 

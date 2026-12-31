@@ -158,7 +158,8 @@ pub fn add_cube(
 }
 
 /// Adds a box that can be turned any way. `low` and `high` are two opposite corners of it, before
-/// `place` puts each point where it belongs and `turn` says how it is turned.
+/// `place` puts each point where it belongs and `turn` says how it is turned. Sides without a
+/// `texture` are left out.
 pub fn add_box(
     (vertices, indices): &mut Mesh,
     low: Vec3,
@@ -166,10 +167,11 @@ pub fn add_box(
     place: impl Fn(Vec3) -> Vec3,
     turn: Quat,
     (daylight, glow): (f32, Glow),
-    texture: impl Fn([i32; 3]) -> Texture,
+    texture: impl Fn([i32; 3]) -> Option<Texture>,
 ) {
     let size = high - low;
     for face in &FACES {
+        let Some(texture) = texture(face.normal) else { continue };
         let [x, y, z] = face.normal;
         // The face's width and height, to keep the texture's pixels the usual size.
         let (width, height) = if x != 0 {
@@ -188,7 +190,7 @@ pub fn add_box(
             vertices.push(Vertex {
                 position: place(low + size * Vec3::from_array(corner)).to_array(),
                 uv: [u * width.min(1.0), v * height.min(1.0)],
-                texture: texture(face.normal) as u32,
+                texture: texture as u32,
                 shade,
                 daylight,
                 glow,

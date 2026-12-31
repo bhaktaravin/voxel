@@ -3,7 +3,8 @@
 //!
 //! The file has one line per event, oldest first: `x y z block` for an edit, the same
 //! with `revert` in front for one taken back by a time bubble, `blast` before the first edit
-//! of an explosion, `item block change` before an edit that gives the player blocks or uses them
+//! of an explosion, `fell x y z heading count` before the `count` edits that take away a falling
+//! tree, `item block change` before an edit that gives the player blocks or uses them
 //! up, or `undo` or `redo` for a step through time. Lines are only ever added to the end, so a
 //! crash can't damage earlier ones.
 
@@ -18,7 +19,7 @@ use glam::IVec3;
 
 use crate::{
     chunk::{Block, Facing},
-    history::Event,
+    history::{Event, Fall},
 };
 
 pub struct Save {
@@ -56,6 +57,9 @@ impl Save {
                 format!("revert {} {} {} {}\n", pos.x, pos.y, pos.z, block_name(block))
             }
             Event::Blast => "blast\n".to_string(),
+            Event::Fell(Fall { foot, heading, edits }) => {
+                format!("fell {} {} {} {heading} {edits}\n", foot.x, foot.y, foot.z)
+            }
             Event::Item(block, change) => format!("item {} {change}\n", block_name(block)),
             Event::Undo => "undo\n".to_string(),
             Event::Redo => "redo\n".to_string(),
@@ -97,6 +101,11 @@ fn parse_event(line: &str) -> Option<Event> {
     if let Some(item) = line.strip_prefix("item ") {
         let (block, change) = item.split_once(' ')?;
         return Some(Event::Item(block_from_name(block)?, change.trim().parse().ok()?));
+    }
+    if let Some(fall) = line.strip_prefix("fell ") {
+        let numbers: Vec<i32> = fall.split_whitespace().map(|word| word.parse().ok()).collect::<Option<_>>()?;
+        let [x, y, z, heading, edits] = numbers[..] else { return None };
+        return Some(Event::Fell(Fall { foot: IVec3::new(x, y, z), heading, edits: edits.try_into().ok()? }));
     }
     let reverted = line.strip_prefix("revert ");
     let mut words = reverted.unwrap_or(line).split_whitespace();
@@ -193,6 +202,7 @@ mod tests {
             Event::Redo,
             Event::Edit(IVec3::new(0, 0, 0), Block::Grass),
             Event::Blast,
+            Event::Fell(Fall { foot: IVec3::new(1, 70, -3), heading: -135, edits: 1 }),
             Event::Item(Block::Torch(Facing::Up), -3),
             Event::Item(Block::Coal, 1),
             Event::Edit(IVec3::new(1, 2, 3), Block::Air),
@@ -213,7 +223,7 @@ mod tests {
     fn damaged_lines_do_not_affect_the_rest() {
         let folder = TempFolder::new("damaged");
         let path = folder.0.join("save.txt");
-        fs::write(&path, b"1 2 3 stone\n4 5 dirt\n\xff\xfe\n7 8 9 cheese\n1 1 1 dirt extra\nitem gold\nitem cheese 1\n6 6 6 grass\n4 5 6 sto").unwrap();
+        fs::write(&path, b"1 2 3 stone\n4 5 dirt\n\xff\xfe\n7 8 9 cheese\n1 1 1 dirt extra\nitem gold\nitem cheese 1\nfell 1 2 3 4\nfell 1 2 3 4 -5\n6 6 6 grass\n4 5 6 sto").unwrap();
         let (mut save, loaded) = Save::open(&path).unwrap();
         let expected =
             [Event::Edit(IVec3::new(1, 2, 3), Block::Stone), Event::Edit(IVec3::splat(6), Block::Grass)];
