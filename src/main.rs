@@ -14,6 +14,7 @@ mod ores;
 mod renderer;
 mod skylight;
 mod save;
+mod session;
 mod sound;
 mod terrain;
 mod textures;
@@ -37,6 +38,7 @@ use loader::{ChunkLoader, Step};
 use player::Player;
 use renderer::{Renderer, View};
 use save::Save;
+use session::Session;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
@@ -90,6 +92,9 @@ const BUBBLE_GROWTH: f32 = 0.3;
 
 /// Seconds for the world to lose its colour when time travel starts.
 const GREY_FADE: f32 = 0.25;
+
+/// Seconds between storing where the player is. It is also stored when the game closes.
+const SESSION_INTERVAL: f32 = 5.0;
 
 /// Falling below this height (by digging through the bottom of the world) puts you back at the start.
 const VOID_Y: f32 = -30.0;
@@ -150,6 +155,9 @@ struct State {
     selected: usize,
     /// Whether blocks can be placed without having any, and aren't collected either.
     unlimited: bool,
+    /// What was last stored, and the seconds since.
+    stored_session: Option<Session>,
+    session_age: f32,
     keys_down: HashSet<KeyCode>,
     mouse_grabbed: bool,
     last_frame: Instant,
@@ -176,8 +184,15 @@ impl ApplicationHandler for App {
 
         let (save, history) = open_save();
         let mut world = World::new(SEED, history.past().collect());
-        let player = Player::new(spawn_point(&mut world));
-        let camera = Camera::new(player.eye(), renderer.aspect());
+        let session = Session::load(&session::path_beside(&save::path_for_seed(SEED)));
+        let player = match &session {
+            Some(session) => return_player(&mut world, session),
+            None => Player::new(spawn_point(&mut world)),
+        };
+        let mut camera = Camera::new(player.eye(), renderer.aspect());
+        if let Some(session) = &session {
+            camera.turn_to(session.yaw, session.pitch);
+        }
         self.state = Some(State {
             window,
             renderer,
@@ -199,9 +214,12 @@ impl ApplicationHandler for App {
             eye_daylight: 1.0,
             bubble: None,
             bubble_shape: (Vec3::ZERO, 0.0),
-            time_of_day: START_TIME * DAY_LENGTH,
-            selected: 0,
-            unlimited: false,
+            time_of_day: session
+                .map_or(START_TIME * DAY_LENGTH, |session| session.time_of_day.rem_euclid(DAY_LENGTH)),
+            selected: session.map_or(0, |session| session.slot.min(hotbar::BLOCKS.len() - 1)),
+            unlimited: session.is_some_and(|session| session.unlimited),
+            stored_session: session,
+            session_age: 0.0,
             keys_down: HashSet::new(),
             mouse_grabbed: false,
             last_frame: Instant::now(),
@@ -274,6 +292,10 @@ impl ApplicationHandler for App {
                 };
                 // Kept within one day, so it stays precise however long the game runs.
                 state.time_of_day = (state.time_of_day + sun_speed * dt).rem_euclid(DAY_LENGTH);
+                state.session_age += dt;
+                if state.session_age >= SESSION_INTERVAL {
+                    store_session(state);
+                }
                 let (vertices, indices) = state.debris.mesh(|pos| {
                     let block = pos.floor().as_ivec3();
                     let under_the_sky = state.world.height(block.x, block.z).is_none_or(|height| block.y >= height as i32);
@@ -313,6 +335,13 @@ impl ApplicationHandler for App {
             if state.mouse_grabbed {
                 state.camera.on_mouse_move(dx, dy);
             }
+        }
+    }
+
+    // However the game is closed, short of a crash.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if let Some(state) = self.state.as_mut() {
+            store_session(state);
         }
     }
 
@@ -360,6 +389,42 @@ fn load_chunks(state: &mut State) {
 fn spawn_point(world: &mut World) -> Vec3 {
     world.load((0, 0));
     Vec3::new(0.5, world.surface(0, 0) as f32, 0.5)
+}
+
+/// Puts the player back where they were.
+fn return_player(world: &mut World, session: &Session) -> Player {
+    let feet = session.feet.floor().as_ivec3();
+    let (cx, cz) = chunk_at(feet.x, feet.z);
+    for i in 0..9 {
+        world.load((cx + i % 3 - 1, cz + i / 3 - 1)); // or they would fall through the ground
+    }
+    let mut player = Player::new(session.feet);
+    player.flying = session.flying;
+    player.escape_blocks(world); // in case the land has changed
+    player
+}
+
+/// Stores where the player is and what they are doing, if that has changed.
+fn store_session(state: &mut State) {
+    state.session_age = 0.0;
+    let session = Session {
+        feet: state.player.feet,
+        yaw: state.camera.yaw,
+        pitch: state.camera.pitch,
+        flying: state.player.flying,
+        slot: state.selected,
+        unlimited: state.unlimited,
+        time_of_day: state.time_of_day,
+    };
+    // Without a save file there is no folder to put it in either.
+    if state.save.is_none() || state.stored_session == Some(session) {
+        return;
+    }
+    let path = session::path_beside(&save::path_for_seed(SEED));
+    match session.store(&path) {
+        Ok(()) => state.stored_session = Some(session),
+        Err(error) => log::error!("Couldn't store your position in {}: {error}", path.display()),
+    }
 }
 
 /// Rebuilds one chunk's mesh and sends it to the GPU.

@@ -50,9 +50,12 @@ impl Camera {
     }
 
     pub fn on_mouse_move(&mut self, dx: f64, dy: f64) {
-        self.yaw += dx as f32 * self.sensitivity;
-        self.pitch -= dy as f32 * self.sensitivity;
+        self.turn_to(self.yaw + dx as f32 * self.sensitivity, self.pitch - dy as f32 * self.sensitivity);
+    }
+
+    pub fn turn_to(&mut self, yaw: f32, pitch: f32) {
         let limit = 89f32.to_radians();
-        self.pitch = self.pitch.clamp(-limit, limit);
+        self.yaw = yaw;
+        self.pitch = pitch.clamp(-limit, limit);
     }
 }

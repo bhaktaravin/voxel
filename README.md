@@ -26,7 +26,7 @@ explosions, and a key that rewinds time.
   rewinding takes back what you collected. Press C to build without limits instead.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
-- **Automatic saving** of every change, including your place in the timeline.
+- **Automatic saving** of every change, your place in the timeline, and where you are.
 
 ![A house is blown up, then time runs backwards and it reassembles itself](docs/rewind.webp)
 
@@ -77,8 +77,9 @@ A bubble can't put back a block you collected and have already used elsewhere.
 ## Your world
 
 Changes are saved as you make them to `~/.local/share/voxel/seed-<seed>.txt`, or under
-`$XDG_DATA_HOME` if that is set. It is a plain text file with one change per line. Delete it
-to start over with an untouched world.
+`$XDG_DATA_HOME` if that is set. It is a plain text file with one change per line. Where
+you are, the time of day and the selected block are kept next to it in `seed-<seed>-player.txt`.
+Delete both to start over with an untouched world.
 
 Only your changes are stored, not the land itself. After changing the terrain, cave
 or tree settings, existing buildings may end up buried or floating.
@@ -115,6 +116,7 @@ There is no settings menu. These are constants at the top of the source files:
 | `player.rs` | Movement and collision |
 | `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
+| `session.rs` | Stores where you are, to carry on from there |
 | `explosion.rs`, `debris.rs`, `sound.rs` | Things that go boom |
 
 Time travel works because the world is always the generated land plus an ordered list of
@@ -127,7 +129,6 @@ Run the tests with `cargo test`.
 
 - Movement becomes unreliable roughly 16,000 blocks from the start, because positions are
   stored as 32-bit floats.
-- Your position, the selected block and the time of day are not saved.
 - Leaves stay in the air when their tree is cut down.
 
 ## Licence
