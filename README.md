@@ -3,6 +3,8 @@
 A small block-building game written from scratch in Rust, with an endless world,
 explosions, and a key that rewinds time.
 
+![A tree is felled, a sapling grows in the rain, snow falls on a mountain, and an explosion rewinds until the first tree stands again](docs/weather.webp)
+
 ![Torches light a cave full of crystals, the sun sets over a lake, an explosion throws sheep and its crater floods, then it all rewinds](docs/tour.webp)
 
 ## Features
