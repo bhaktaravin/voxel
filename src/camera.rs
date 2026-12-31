@@ -37,6 +37,11 @@ impl Camera {
         )
     }
 
+    /// Unit vector to the right of where the camera is looking, always level.
+    pub fn right(&self) -> Vec3 {
+        Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin())
+    }
+
     /// Projection * view. Uses the right-handed, 0..1 depth convention wgpu expects.
     pub fn view_proj(&self) -> Mat4 {
         self.projection() * glam::camera::rh::view::look_to_mat4(self.position, self.forward(), Vec3::Y)

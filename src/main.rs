@@ -2,6 +2,7 @@ mod blocklight;
 mod camera;
 mod caves;
 mod mesh;
+mod noises;
 mod player;
 mod daylight;
 mod debris;
@@ -42,6 +43,7 @@ use history::{Event, History, Reversal};
 use inventory::{Change, item};
 use loader::{ChunkLoader, Step};
 use menu::{Action, Menu};
+use noises::Footsteps;
 use player::Player;
 use renderer::{Renderer, View};
 use save::Save;
@@ -102,6 +104,12 @@ const POURING_SPEED: f32 = 400.0;
 /// How much faster the ripples on water move during time travel.
 const FAST_WATER: f32 = 3.0;
 
+/// Seconds between looking for water that can be heard.
+const WATER_SEARCH_INTERVAL: f32 = 0.2;
+
+/// Seconds between the splashes of water that pours into holes.
+const POUR_INTERVAL: f32 = 0.12;
+
 /// Seconds for the world to lose its colour when time travel starts.
 const GREY_FADE: f32 = 0.25;
 
@@ -148,6 +156,12 @@ struct State {
     debris: Debris,
     flock: Flock,
     sound: Sound,
+    footsteps: Footsteps,
+    /// Seconds until the next look for water nearby, and what was found.
+    water_search: f32,
+    water_near: (f32, Vec3),
+    /// Seconds until pouring water may be heard again.
+    next_pour: f32,
     /// Where the last explosion was, and the seconds of light left from it.
     flash: (Vec3, f32),
     /// Seconds spent in the current stretch of time travel.
@@ -235,6 +249,10 @@ impl ApplicationHandler for App {
             debris: Debris::default(),
             flock: Flock::default(),
             sound: Sound::new(),
+            footsteps: Footsteps::default(),
+            water_search: 0.0,
+            water_near: (0.0, Vec3::ZERO),
+            next_pour: 0.0,
             flash: (Vec3::ZERO, 0.0),
             travel_time: 0.0,
             pending_edits: 1.0,
@@ -405,13 +423,14 @@ fn live(state: &mut State, dt: f32) {
     let edits = state.history.past().len();
     // Also when nothing can go back any further, or they would start and stop.
     if state.keys_down.contains(&KeyCode::KeyR) && !state.keys_down.contains(&KeyCode::KeyT) {
-        state.flock.rewind(dt, edits);
+        state.flock.rewind(&state.world, dt, edits);
     } else {
         let bubble = state.bubble.is_some().then(|| (state.bubble_shape.0, bubble_radius(state)));
         state.flock.live(&state.world, dt, edits, bubble);
     }
     state.debris.update(if backwards { -dt } else { dt });
     state.sound.set_backwards(backwards);
+    make_noises(state, dt);
     let travelling = state.travel_time > 0.0;
     let sun_speed = match backwards {
         true => -FAST_SUN,
@@ -442,6 +461,26 @@ fn live(state: &mut State, dt: f32) {
     state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
     state.renderer.set_moving_mesh(&moving);
     state.flash.1 = (state.flash.1 - dt).max(0.0);
+}
+
+/// The sounds of the surroundings, the sheep and the player's own steps.
+fn make_noises(state: &mut State, dt: f32) {
+    let ear = state.player.eye();
+    for noise in state.flock.noises.drain(..) {
+        state.sound.play_sheep(&noise, &state.camera);
+    }
+    let speed = ear.distance(state.camera.position) / dt.max(1e-4); // the camera follows after this
+    if let Some((effect, loudness)) = state.footsteps.update(&state.world, &state.player, dt) {
+        state.sound.play_softly(effect, loudness, state.player.feet, &state.camera);
+    }
+    state.water_search -= dt;
+    if state.water_search <= 0.0 {
+        state.water_search = WATER_SEARCH_INTERVAL;
+        state.water_near = noises::water_near(&state.world, ear);
+        state.water_near.0 *= 0.2 + 0.8 * state.eye_daylight; // rock is in the way in caves
+    }
+    let wind = noises::wind_at(ear.y, state.eye_daylight, speed);
+    state.sound.surround(wind, state.water_near, &state.camera, state.world.is_under_water(ear));
 }
 
 /// Opens the menu, which pauses the game.
@@ -686,6 +725,7 @@ fn let_water_in(state: &mut State, holes: &[IVec3]) {
 }
 
 fn pour_water(state: &mut State, dt: f32) {
+    state.next_pour -= dt;
     if state.pouring.is_empty() {
         state.pending_water = 1.0; // so that a single hole fills at once
         return;
@@ -697,6 +737,10 @@ fn pour_water(state: &mut State, dt: f32) {
     holes.reverse();
     // The player may have put something there in the meantime.
     holes.retain(|pos| state.world.get(pos.x, pos.y, pos.z) == Block::Air);
+    if let Some(hole) = holes.first().filter(|_| state.next_pour <= 0.0) {
+        state.next_pour = POUR_INTERVAL;
+        state.sound.play_softly(Effect::Splash, 0.6, hole.as_vec3() + 0.5, &state.camera);
+    }
     set_blocks(state, &holes, Block::Water, |_| Vec::new());
 }
 
@@ -802,7 +846,7 @@ fn update_bubble(state: &mut State, dt: f32) {
         }
         if bubble.age >= bubble.next_sound {
             bubble.next_sound = bubble.age + TRAVEL_SOUND_INTERVAL;
-            let effect = if reversal.block == Block::Air { Effect::Break } else { Effect::Place };
+            let effect = change_sound(reversal.block);
             let source = reversal.pos.as_vec3() + 0.5;
             state.sound.play_in_bubble(effect, source, &state.camera, f32::INFINITY);
         }
@@ -815,6 +859,15 @@ fn update_bubble(state: &mut State, dt: f32) {
         state.player.escape_blocks(&state.world);
     }
     state.bubble = Some(bubble);
+}
+
+/// What it sounds like when something turns into this block.
+fn change_sound(block: Block) -> Effect {
+    match block {
+        Block::Air => Effect::Break,
+        Block::Water => Effect::Splash,
+        _ => Effect::Place,
+    }
 }
 
 /// Edits per second after holding a time travel key for this long. Slow enough at first to
@@ -896,7 +949,7 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
         }
         if state.travel_time >= state.next_travel_sound {
             state.next_travel_sound = state.travel_time + TRAVEL_SOUND_INTERVAL;
-            let effect = if state.history.edit_at(index).1 == Block::Air { Effect::Break } else { Effect::Place };
+            let effect = change_sound(state.history.edit_at(index).1);
             // Backwards, it starts from its end.
             let age = if back { f32::INFINITY } else { 0.0 };
             state.sound.play(effect, pos.as_vec3() + 0.5, &state.camera, age);

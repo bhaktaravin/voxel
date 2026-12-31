@@ -12,6 +12,7 @@ use crate::{
     chunk::{Block, WIDTH},
     mesh::{self, Mesh},
     player::{is_inside_blocks, sweep},
+    sound::{BLEAT_TIME, Effect},
     terrain::hash,
     textures::Texture,
     world::{ChunkPos, World, chunk_at},
@@ -31,6 +32,11 @@ const GRAVITY: f32 = 28.0;
 const FLOATING_DEPTH: f32 = 0.6;
 /// The deepest drop they walk down, in blocks.
 const DEEPEST_DROP: i32 = 2;
+
+/// Seconds between bleats: at least this many, and up to so many more.
+const QUIET_TIME: (f32, f32) = (9.0, 26.0);
+/// Falling into water faster than this makes a splash.
+const SPLASH_SPEED: f32 = 3.0;
 
 /// Seconds that sheep can be taken back.
 const MEMORY: f64 = 60.0;
@@ -104,10 +110,28 @@ struct Sheep {
     /// Seconds until it thinks of something else.
     plan_time: f32,
     random_state: u32,
+    /// Which of the bleats is its own.
+    voice: usize,
     /// Where it has been, oldest first. Never empty.
     trail: VecDeque<Memory>,
     /// In a time bubble, the moment it has been taken back to.
     bubble_time: Option<f64>,
+    /// When it began to bleat, oldest first, and the seconds until it does so again.
+    bleats: VecDeque<f64>,
+    quiet_time: f32,
+}
+
+/// A sound a sheep makes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Noise {
+    pub effect: Effect,
+    /// Each sheep has its own.
+    pub voice: usize,
+    pub source: Vec3,
+    /// Where in the sound to begin, in seconds. Infinite for its end, to play it backwards.
+    pub age: f32,
+    /// Whether it plays backwards while time runs forwards.
+    pub in_bubble: bool,
 }
 
 /// All the sheep in the loaded part of the world.
@@ -118,6 +142,8 @@ pub struct Flock {
     now: f64,
     /// When the player's edits were made, as the time and the number of edits from then on.
     edits: VecDeque<(f64, usize)>,
+    /// What they can be heard doing. Taken out by whoever plays the sounds.
+    pub noises: Vec<Noise>,
 }
 
 impl Flock {
@@ -174,6 +200,9 @@ impl Flock {
             let velocity = away.normalize_or(Vec3::Y) * strength;
             sheep.push += velocity.with_y(0.0);
             sheep.fall_velocity += velocity.y.max(0.0) * 0.5 + strength * 0.4;
+            if strength > 1.0 {
+                sheep.quiet_time = sheep.random() * 0.5; // complains
+            }
         }
     }
 
@@ -188,11 +217,21 @@ impl Flock {
             self.edits.pop_front();
         }
         for sheep in &mut self.sheep {
+            let before = sheep.pose.feet;
             if bubble.is_some_and(|(centre, radius)| sheep.pose.feet.distance(centre) < radius) {
+                let from = sheep.bubble_time.unwrap_or(self.now);
                 sheep.go_back_in_bubble(dt);
+                let to = sheep.bubble_time.unwrap_or(from);
+                self.noises.extend(sheep.noises_backwards(world, before, dt, from, to, true));
             } else {
                 sheep.bubble_time = None;
                 sheep.live(world, dt);
+                if sheep.bleats(self.now, dt) {
+                    self.noises.push(sheep.noise(Effect::Bleat, 0.0, false));
+                }
+                if sheep.falls_in(world, before, sheep.pose.feet, dt) {
+                    self.noises.push(sheep.noise(Effect::Splash, 0.0, false));
+                }
             }
             sheep.escape_blocks(world);
             sheep.remember(self.now);
@@ -202,7 +241,8 @@ impl Flock {
 
     /// Lets time run backwards for all sheep. `edits` is how many of the player's edits are
     /// left, to keep sheep and blocks in step.
-    pub fn rewind(&mut self, dt: f32, edits: usize) {
+    pub fn rewind(&mut self, world: &World, dt: f32, edits: usize) {
+        let from = self.now;
         // They hurry if edits from before this moment have been undone already, and wait if
         // the last one that is left was made at this moment.
         let next_edit = self.edits.iter().find(|(_, count)| *count > edits).map(|(time, _)| *time);
@@ -215,7 +255,12 @@ impl Flock {
             self.edits.pop_back();
         }
         for sheep in &mut self.sheep {
+            let before = sheep.pose.feet;
             sheep.go_back_to(self.now);
+            self.noises.extend(sheep.noises_backwards(world, before, dt, from, self.now, false));
+            while sheep.bleats.back().is_some_and(|time| *time > self.now) {
+                sheep.bleats.pop_back();
+            }
         }
     }
 
@@ -241,8 +286,11 @@ impl Sheep {
             plan: Plan::Stand,
             plan_time: 0.0,
             random_state,
+            voice: (random_state >> 4) as usize % 64,
             trail: VecDeque::from([Memory { time: now, pose, source: now }]),
             bubble_time: None,
+            bleats: VecDeque::new(),
+            quiet_time: (random_state >> 8) as f32 / (1 << 24) as f32 * QUIET_TIME.1,
         }
     }
 
@@ -250,6 +298,38 @@ impl Sheep {
     fn random(&mut self) -> f32 {
         self.random_state = hash(self.random_state, IVec2::ONE);
         (self.random_state >> 8) as f32 / (1 << 24) as f32
+    }
+
+    /// Whether it begins to bleat now. Remembers when it does.
+    fn bleats(&mut self, now: f64, dt: f32) -> bool {
+        self.quiet_time -= dt;
+        while self.bleats.front().is_some_and(|time| *time < now - MEMORY) {
+            self.bleats.pop_front();
+        }
+        if self.quiet_time > 0.0 {
+            return false;
+        }
+        self.quiet_time = QUIET_TIME.0 + QUIET_TIME.1 * self.random();
+        self.bleats.push_back(now);
+        true
+    }
+
+    /// Whether it falls into water between these two places.
+    fn falls_in(&self, world: &World, above: Vec3, below: Vec3, dt: f32) -> bool {
+        let is_wet = |feet: Vec3| world.is_under_water(feet + Vec3::Y * 0.2);
+        above.y - below.y > SPLASH_SPEED * dt && !is_wet(above) && is_wet(below)
+    }
+
+    fn noise(&self, effect: Effect, age: f32, in_bubble: bool) -> Noise {
+        Noise { effect, voice: self.voice, source: self.pose.feet + Vec3::Y, age, in_bubble }
+    }
+
+    /// The end of everything it did between two moments, the later one first.
+    fn noises_backwards(&self, world: &World, before: Vec3, dt: f32, from: f64, to: f64, in_bubble: bool) -> Vec<Noise> {
+        let ends = self.bleats.iter().map(|time| time + BLEAT_TIME as f64);
+        let bleats = ends.filter(|end| (to..from).contains(end)).map(|_| Effect::Bleat);
+        let splash = self.falls_in(world, self.pose.feet, before, dt).then_some(Effect::Splash);
+        bleats.chain(splash).map(|effect| self.noise(effect, f32::INFINITY, in_bubble)).collect()
     }
 
     fn make_plan(&mut self) {
@@ -519,7 +599,7 @@ mod tests {
         }
         let mut steps = 0;
         while flock.has_past() {
-            flock.rewind(DT, 0);
+            flock.rewind(&world, DT, 0);
             let (_, then) = seen.iter().min_by(|a, b| (a.0 - flock.now).abs().total_cmp(&(b.0 - flock.now).abs())).unwrap();
             for (feet, then) in places(&flock).iter().zip(then) {
                 assert!(feet.distance(*then) < 0.4, "{feet} instead of {then} at {}", flock.now);
@@ -541,16 +621,16 @@ mod tests {
         }
         // They don't go back beyond an edit that is still there.
         for _ in 0..600 {
-            flock.rewind(DT, 12);
+            flock.rewind(&world, DT, 12);
         }
         assert!((flock.now - 10.0).abs() < 0.05, "{}", flock.now);
         // They catch up when all are undone at once.
         for _ in 0..90 {
-            flock.rewind(DT, 1);
+            flock.rewind(&world, DT, 1);
         }
         assert!(flock.now < 5.1, "{}", flock.now);
         for _ in 0..200 {
-            flock.rewind(DT, 0);
+            flock.rewind(&world, DT, 0);
         }
         assert!(!flock.has_past());
     }
@@ -582,9 +662,39 @@ mod tests {
         assert!(flock.sheep[0].pose.feet.distance(start[0]) < 0.3);
         // Rewinding the whole world undoes the bubbles as well.
         while flock.now > 20.0 {
-            flock.rewind(DT, 0);
+            flock.rewind(&world, DT, 0);
         }
         assert!(flock.sheep[0].pose.feet.distance(end[0]) < 0.4);
+    }
+
+    #[test]
+    fn are_heard_again_backwards() {
+        let world = meadow();
+        let mut flock = flock(&[(0.5, 0.5), (-4.5, 6.5), (3.5, 2.5)]);
+        for i in 0..2400 {
+            if i == 1200 {
+                flock.knock_back(Vec3::new(0.0, 9.0, 0.0), 14.0, 24.0);
+            }
+            flock.live(&world, DT, 0, None);
+        }
+        for _ in 0..60 {
+            for sheep in &mut flock.sheep {
+                sheep.quiet_time = 100.0; // so that everything has ended
+            }
+            flock.live(&world, DT, 0, None);
+        }
+        let mut heard = std::mem::take(&mut flock.noises);
+        assert!((4..=16).contains(&heard.len()), "{}", heard.len());
+        assert!(heard.iter().all(|noise| noise.age == 0.0));
+        while flock.has_past() {
+            flock.rewind(&world, DT, 0);
+        }
+        heard.reverse();
+        let again = std::mem::take(&mut flock.noises);
+        let summary = |noises: &[Noise]| noises.iter().map(|noise| (noise.effect, noise.voice)).collect::<Vec<_>>();
+        assert_eq!(summary(&heard), summary(&again));
+        assert!(again.iter().all(|noise| noise.age == f32::INFINITY && !noise.in_bubble));
+        assert!(flock.sheep.iter().all(|sheep| sheep.bleats.is_empty()));
     }
 
     #[test]

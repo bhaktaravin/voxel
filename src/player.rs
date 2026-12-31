@@ -42,7 +42,7 @@ pub struct Player {
     fall_velocity: f32, // positive = up
     /// Sideways speed from being thrown, on top of walking or flying.
     push: Vec3,
-    on_ground: bool,
+    pub on_ground: bool,
     /// Whether something was in the way, sideways, in the last step.
     against_wall: bool,
 }

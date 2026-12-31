@@ -27,6 +27,8 @@ explosions, and a key that rewinds time.
 - **Collecting blocks.** You keep the blocks you break and build with what you have. When you
   are out of torches, coal turns into four of them. Blocks destroyed by explosions are gone, and
   rewinding takes back what you collected. Press C to build without limits instead.
+- **Sounds** of wind, lapping water, footsteps, splashes and sheep, which play backwards when
+  time does.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
 - **Automatic saving** of every change, your place in the timeline, and where you are.
@@ -127,7 +129,8 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
 | `session.rs` | Stores where you are, to carry on from there |
-| `explosion.rs`, `debris.rs`, `sound.rs` | Things that go boom |
+| `explosion.rs`, `debris.rs` | Things that go boom |
+| `sound.rs`, `noises.rs` | Computes and mixes the sounds, and decides when you hear steps, wind and water |
 
 Time travel works because the world is always the generated land plus an ordered list of
 changes. Going back undoes the last change on the list. A piece of debris is positioned by

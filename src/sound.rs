@@ -3,13 +3,14 @@
 
 use std::{
     any::Any,
+    cell::Cell,
     f32::consts::{PI, TAU},
     sync::{Arc, Mutex},
 };
 
 use glam::{IVec2, Vec3};
 
-use crate::{camera::Camera, terrain::hash};
+use crate::{camera::Camera, sheep::Noise, terrain::hash};
 
 const SAMPLE_RATE: u32 = 48_000;
 const VOLUME: f32 = 0.6;
@@ -20,11 +21,62 @@ const PAUSE_FADE: f32 = 0.02;
 /// Beyond this many sounds at once, new ones are left out.
 const MAX_VOICES: usize = 48;
 
-#[derive(Clone, Copy)]
+/// Seconds a sheep's bleat lasts.
+pub const BLEAT_TIME: f32 = 0.8;
+
+/// Seconds for the wind and water to become louder or quieter.
+const LOOP_FADE: f32 = 0.5;
+/// What is left of sounds under water, in Hz.
+const MUFFLED_CUTOFF: f32 = 450.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Effect {
     Boom,
     Break,
     Place,
+    /// Footsteps on grass and earth, on stone, and on wood.
+    StepSoft,
+    StepHard,
+    StepWood,
+    Splash,
+    Bleat,
+}
+
+impl Effect {
+    const ALL: [Self; 8] = [
+        Self::Boom,
+        Self::Break,
+        Self::Place,
+        Self::StepSoft,
+        Self::StepHard,
+        Self::StepWood,
+        Self::Splash,
+        Self::Bleat,
+    ];
+
+    /// Versions of the sound that differ a little, to be used in turn.
+    fn variants(self) -> Vec<Arc<[f32]>> {
+        let make = |count, synthesize: fn(u32) -> Vec<f32>| (0..count).map(|n| synthesize(n).into()).collect();
+        match self {
+            Self::Boom => make(1, |_| boom()),
+            Self::Break => make(1, |_| crumble()),
+            Self::Place => make(1, |_| thud()),
+            Self::StepSoft => make(4, |n| footstep(n, 700.0, 70.0, 0.25)),
+            Self::StepHard => make(4, |n| footstep(n + 10, 2600.0, 160.0, 0.3)),
+            Self::StepWood => make(4, |n| footstep(n + 20, 1100.0, 210.0, 0.9)),
+            Self::Splash => make(3, splash),
+            Self::Bleat => make(4, bleat),
+        }
+    }
+
+    /// Beyond this many blocks it can't be heard. Most sounds only get quieter.
+    fn range(self) -> f32 {
+        match self {
+            Self::Bleat => 45.0,
+            Self::Splash => 60.0,
+            _ => f32::INFINITY,
+        }
+    }
 }
 
 /// One playing sound.
@@ -41,18 +93,65 @@ struct Voice {
     in_menu: bool,
 }
 
+/// A sound that never ends, and fades in and out.
+struct Loop {
+    samples: Arc<[f32]>,
+    position: usize,
+    /// Loudness on the left and right, now and where it is going.
+    gains: [f32; 2],
+    targets: [f32; 2],
+}
+
+impl Loop {
+    fn new(samples: Vec<f32>) -> Self {
+        Self { samples: samples.into(), position: 0, gains: [0.0; 2], targets: [0.0; 2] }
+    }
+
+    fn next(&mut self, backwards: bool) -> [f32; 2] {
+        let count = self.samples.len();
+        self.position = (self.position + if backwards { count - 1 } else { 1 }) % count;
+        for (gain, target) in self.gains.iter_mut().zip(self.targets) {
+            *gain += (target - *gain) / (LOOP_FADE * SAMPLE_RATE as f32);
+        }
+        // Each ear hears another part of it, which makes it sound wide.
+        let other = (self.position + count / 2) % count;
+        [self.samples[self.position] * self.gains[0], self.samples[other] * self.gains[1]]
+    }
+}
+
 /// Shared with the audio thread.
 struct Mixer {
     voices: Vec<Voice>,
+    /// The wind and the water, in this order.
+    loops: Vec<Loop>,
     backwards: bool,
     /// From 0 to 1.
     volume: f32,
     paused: bool,
     /// Goes to 0 when paused and back to 1 after.
     presence: f32,
+    /// Whether the player's ears are under water, and how far that has taken effect.
+    under_water: bool,
+    muffled: f32,
+    /// Only the low notes of what was last played, on the left and right.
+    low: [f32; 2],
 }
 
 impl Mixer {
+    fn new(voices: Vec<Voice>, loops: Vec<Loop>) -> Self {
+        Self {
+            voices,
+            loops,
+            backwards: false,
+            volume: 1.0,
+            paused: false,
+            presence: 1.0,
+            under_water: false,
+            muffled: 0.0,
+            low: [0.0; 2],
+        }
+    }
+
     /// The next sample for the left and right speaker.
     fn next(&mut self) -> [f32; 2] {
         let backwards = self.backwards;
@@ -75,6 +174,20 @@ impl Mixer {
             voice.position = voice.position.wrapping_add_signed(if backwards != voice.reversed { -1 } else { 1 });
             true
         });
+        if presence > 0.0 {
+            for sound in &mut self.loops {
+                for (sum, side) in sum.iter_mut().zip(sound.next(backwards)) {
+                    *sum += side * presence;
+                }
+            }
+        }
+        // Water lets little more than the low notes through.
+        let change = if self.under_water { 1.0 } else { -1.0 } / (LOOP_FADE / 4.0 * SAMPLE_RATE as f32);
+        self.muffled = (self.muffled + change).clamp(0.0, 1.0);
+        for (sum, low) in sum.iter_mut().zip(&mut self.low) {
+            *low += (*sum - *low) * (TAU * MUFFLED_CUTOFF / SAMPLE_RATE as f32);
+            *sum += (*low - *sum) * self.muffled;
+        }
         // Squashes loud moments instead of cutting them off.
         sum.map(|side| (side * VOLUME).tanh() * self.volume)
     }
@@ -82,9 +195,10 @@ impl Mixer {
 
 pub struct Sound {
     mixer: Arc<Mutex<Mixer>>,
-    boom: Arc<[f32]>,
-    breaking: Arc<[f32]>,
-    placing: Arc<[f32]>,
+    /// The variants of each effect, in the order of `Effect::ALL`.
+    effects: Vec<Vec<Arc<[f32]>>>,
+    /// Goes up with each sound, to pick the next variant.
+    played: Cell<usize>,
     /// Keeps the connection to the speakers open.
     _output: Option<Box<dyn Any>>,
 }
@@ -92,13 +206,7 @@ pub struct Sound {
 impl Sound {
     /// Without working speakers the game is just silent.
     pub fn new() -> Self {
-        let mixer = Arc::new(Mutex::new(Mixer {
-            voices: Vec::new(),
-            backwards: false,
-            volume: 1.0,
-            paused: false,
-            presence: 1.0,
-        }));
+        let mixer = Arc::new(Mutex::new(Mixer::new(Vec::new(), vec![Loop::new(wind()), Loop::new(lapping())])));
         let output = match open_output(mixer.clone()) {
             Ok(output) => Some(output),
             Err(error) => {
@@ -106,13 +214,8 @@ impl Sound {
                 None
             }
         };
-        Self {
-            mixer,
-            boom: boom().into(),
-            breaking: crumble().into(),
-            placing: thud().into(),
-            _output: output,
-        }
+        let effects = Effect::ALL.map(Effect::variants).into();
+        Self { mixer, effects, played: Cell::new(0), _output: output }
     }
 
     /// Plays a sound coming from `source`. `age` is how long ago it began, in seconds: to have
@@ -133,20 +236,59 @@ impl Sound {
         }
     }
 
+    /// Like `play`, but only as loud as this, from 0 to 1. While time runs backwards, a sound
+    /// that would begin now is played from its end instead.
+    pub fn play_softly(&self, effect: Effect, loudness: f32, source: Vec3, listener: &Camera) {
+        let age = if self.mixer.lock().unwrap().backwards { f32::INFINITY } else { 0.0 };
+        self.start_variant(effect, None, loudness, source, listener, age, false);
+    }
+
+    /// Plays what a sheep does. `age` and `in_bubble` are as for the other sounds.
+    pub fn play_sheep(&self, noise: &Noise, listener: &Camera) {
+        let Noise { effect, voice, source, age, in_bubble } = *noise;
+        self.start_variant(effect, Some(voice), 1.0, source, listener, age, in_bubble);
+    }
+
     fn start(&self, effect: Effect, source: Vec3, listener: &Camera, age: f32, reversed: bool) {
-        if self._output.is_none() {
+        self.start_variant(effect, None, 1.0, source, listener, age, reversed);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_variant(
+        &self,
+        effect: Effect,
+        variant: Option<usize>,
+        loudness: f32,
+        source: Vec3,
+        listener: &Camera,
+        age: f32,
+        reversed: bool,
+    ) {
+        let nearness = 1.0 - source.distance(listener.position) / effect.range();
+        if self._output.is_none() || nearness <= 0.0 {
             return;
         }
-        let samples = match effect {
-            Effect::Boom => &self.boom,
-            Effect::Break => &self.breaking,
-            Effect::Place => &self.placing,
-        };
+        self.played.set(self.played.get().wrapping_add(1));
+        let variants = &self.effects[effect as usize];
+        let samples = &variants[variant.unwrap_or(self.played.get()) % variants.len()];
         let position = ((age * SAMPLE_RATE as f32) as usize).min(samples.len() - 1);
-        let gains = gains(source, listener);
+        let gains = gains(source, listener).map(|gain| gain * loudness * nearness);
         let mut mixer = self.mixer.lock().unwrap();
         if mixer.voices.len() < MAX_VOICES {
             mixer.voices.push(Voice { samples: samples.clone(), position, gains, played: 0, reversed, in_menu: false });
+        }
+    }
+
+    /// Sets how loud the wind and the water are, from 0 to 1, where the water is, and whether
+    /// the player's ears are in it.
+    pub fn surround(&self, wind: f32, (water, direction): (f32, Vec3), listener: &Camera, under_water: bool) {
+        let pan = direction.dot(listener.right()) * 0.7;
+        let mut mixer = self.mixer.lock().unwrap();
+        mixer.under_water = under_water;
+        let water = if under_water { 1.0 } else { water };
+        let sides = [((1.0 - pan) / 2.0).sqrt(), ((1.0 + pan) / 2.0).sqrt()];
+        for (sound, targets) in mixer.loops.iter_mut().zip([[wind * 0.7; 2], sides.map(|side| side * water)]) {
+            sound.targets = targets;
         }
     }
 
@@ -170,7 +312,7 @@ impl Sound {
         mixer.voices.retain(|voice| !voice.in_menu); // one at a time
         let reversed = mixer.backwards; // which makes it play forwards
         mixer.voices.push(Voice {
-            samples: self.breaking.clone(),
+            samples: self.effects[Effect::Break as usize][0].clone(),
             position: 0,
             gains: [0.7; 2],
             played: 0,
@@ -189,9 +331,8 @@ impl Sound {
 fn gains(source: Vec3, listener: &Camera) -> [f32; 2] {
     let offset = source - listener.position;
     let loudness = 1.0 / (1.0 + offset.length() / 25.0);
-    let right = listener.forward().cross(Vec3::Y).normalize_or_zero();
     // Never entirely on one side, which is unpleasant on headphones.
-    let pan = offset.normalize_or_zero().dot(right) * 0.7;
+    let pan = offset.normalize_or_zero().dot(listener.right()) * 0.7;
     [((1.0 - pan) / 2.0).sqrt() * loudness, ((1.0 + pan) / 2.0).sqrt() * loudness]
 }
 
@@ -247,6 +388,132 @@ fn thud() -> Vec<f32> {
     })
 }
 
+/// Keeps only the notes below some frequency. Works on one sample after the other.
+struct LowPass(f32);
+
+impl LowPass {
+    fn next(&mut self, sample: f32, cutoff: f32) -> f32 {
+        self.0 += (sample - self.0) * (1.0 - (-TAU * cutoff / SAMPLE_RATE as f32).exp());
+        self.0
+    }
+}
+
+/// A scrape and a knock. `brightness` and `pitch` are in Hz.
+fn footstep(n: u32, brightness: f32, pitch: f32, knock: f32) -> Vec<f32> {
+    let differ = |k: usize| 1.0 + noise(100 + n, k) * 0.15;
+    let (brightness, pitch, mut low, mut rumble) = (brightness * differ(0), pitch * differ(1), LowPass(0.0), LowPass(0.0));
+    synthesize(0.16, |i, t| {
+        let hiss = low.next(noise(200 + n, i), brightness);
+        let hiss = (hiss - rumble.next(hiss, 150.0)) * (700.0 / brightness).sqrt().min(1.0) * 2.2;
+        // Heel, then toe.
+        let press = (-t * 45.0).exp() + 0.6 * (-((t - 0.05) * 70.0).powi(2)).exp();
+        let body = (TAU * pitch * t).sin() * (-t * 40.0).exp() * knock;
+        (hiss * press + body) * (t / 0.003).min(1.0) * 0.6
+    })
+}
+
+/// Small round drops of sound that rise in pitch, as when air escapes from water. Returns the
+/// sum of all of them at a time.
+fn bubbles(seed: u32, count: usize, seconds: f32) -> impl Fn(f32) -> f32 {
+    let drops: Vec<_> = (0..count)
+        .map(|n| {
+            let random = |k: usize| noise(seed, n * 3 + k) * 0.5 + 0.5;
+            (random(0) * seconds, 380.0 + 900.0 * random(1), 0.3 + 0.7 * random(2))
+        })
+        .collect();
+    move |t| {
+        drops
+            .iter()
+            .map(|(start, pitch, loudness)| (t - start, pitch, loudness))
+            .filter(|(age, ..)| (0.0..0.12).contains(age))
+            .map(|(age, pitch, loudness)| {
+                (TAU * pitch * (1.0 + age * 4.0) * age).sin() * loudness * (age / 0.004).min(1.0) * (-age * 45.0).exp()
+            })
+            .sum()
+    }
+}
+
+/// Water thrown up and falling back.
+fn splash(n: u32) -> Vec<f32> {
+    let (mut low, mut rumble) = (LowPass(0.0), LowPass(0.0));
+    let drops = bubbles(300 + n, 14, 0.6);
+    synthesize(0.75, |i, t| {
+        let hiss = low.next(noise(310 + n, i), 900.0 + 2600.0 * (-t * 7.0).exp());
+        let hiss = hiss - rumble.next(hiss, 250.0);
+        let fall = (-t * 7.0).exp() + 0.35 * (-((t - 0.28) * 9.0).powi(2)).exp();
+        (hiss * fall * 1.1 + drops(t) * 0.16) * (t / 0.012).min(1.0)
+    })
+}
+
+/// A sheep: a buzzing voice that trembles, shaped by a mouth that opens.
+fn bleat(n: u32) -> Vec<f32> {
+    let pitch = [235.0, 290.0, 205.0, 335.0][n as usize % 4];
+    let (mut phase, mut low) = (0.0, LowPass(0.0));
+    synthesize(BLEAT_TIME, |i, t| {
+        let part = t / BLEAT_TIME;
+        let tremble = (TAU * (7.5 + n as f32 * 0.4) * t).sin();
+        phase += TAU * pitch * (1.0 + 0.10 * (1.0 - part) * (part * 8.0).min(1.0) + 0.025 * tremble) / SAMPLE_RATE as f32;
+        let open = (t / 0.12).min(1.0);
+        // The notes that the shape of the mouth lets through.
+        let mouth = [(330.0 + 420.0 * open, 1.0), (900.0 + 500.0 * open, 0.6 * open), (2700.0, 0.22 * open)];
+        let voice: f32 = (1..=12)
+            .map(|k| {
+                let note = k as f32 * pitch;
+                let strength: f32 = mouth.iter().map(|(centre, gain)| gain * (-((note - centre) / 260.0).powi(2)).exp()).sum();
+                (phase * k as f32).sin() * (strength + 0.03)
+            })
+            .sum();
+        let breath = low.next(noise(320 + n, i), 1800.0) * 0.12 * open;
+        let shape = (t / 0.05).min(1.0) * ((1.0 - part) / 0.35).min(1.0);
+        (voice * (0.72 + 0.28 * tremble) + breath) * shape * 0.22
+    })
+}
+
+/// Computes `seconds` of sound that can be repeated without a gap or click, by blending what
+/// comes after the end into the beginning.
+fn synthesize_loop(seconds: f32, mut sample: impl FnMut(usize, f32) -> f32) -> Vec<f32> {
+    let (count, blend) = ((seconds * SAMPLE_RATE as f32) as usize, SAMPLE_RATE as usize);
+    let mut samples: Vec<_> = (0..count + blend).map(|i| sample(i, i as f32 / SAMPLE_RATE as f32)).collect();
+    for i in 0..blend {
+        let part = i as f32 / blend as f32;
+        // Keeps the loudness even, for sounds that have nothing to do with each other.
+        samples[i] = samples[i] * part.sqrt() + samples[count + i] * (1.0 - part).sqrt();
+    }
+    samples.truncate(count);
+    samples
+}
+
+/// Gusts of dull noise.
+fn wind() -> Vec<f32> {
+    let (mut low, mut lower, mut rumble) = (LowPass(0.0), LowPass(0.0), LowPass(0.0));
+    let (mut gust, mut cutoff) = (0.5, 0.0);
+    synthesize_loop(14.0, |i, t| {
+        if i % 64 == 0 {
+            gust = 0.5 + 0.28 * (t * 0.9).sin() + 0.22 * (t * 2.3 + 1.0).sin();
+            cutoff = 220.0 + 420.0 * gust;
+        }
+        let hiss = low.next(noise(400, i), cutoff);
+        let hiss = lower.next(hiss, cutoff);
+        (hiss - rumble.next(hiss, 60.0)) * (0.5 + gust) * 1.1
+    })
+}
+
+/// Small waves that wash against the shore.
+fn lapping() -> Vec<f32> {
+    let (mut low, mut rumble, mut swell) = (LowPass(0.0), LowPass(0.0), 0.0);
+    let drops = bubbles(410, 40, 12.0);
+    synthesize_loop(12.0, |i, t| {
+        if i % 64 == 0 {
+            // Three rows of waves that rarely arrive together.
+            let wave = |every: f32, at: f32| ((t / every + at).fract() * 3.0).powf(0.7) * (-(t / every + at).fract() * 5.0).exp();
+            swell = wave(2.1, 0.0) + 0.8 * wave(3.3, 0.4) + 0.6 * wave(1.3, 0.7);
+        }
+        let hiss = low.next(noise(420, i), 500.0 + 900.0 * swell);
+        let hiss = hiss - rumble.next(hiss, 220.0);
+        hiss * (0.12 + swell) * 0.9 + drops(t) * 0.05
+    })
+}
+
 /// Starts playing the mixer through the PulseAudio server, which PipeWire also provides.
 #[cfg(target_os = "linux")]
 fn open_output(mixer: Arc<Mutex<Mixer>>) -> Result<Box<dyn Any>, String> {
@@ -298,10 +565,12 @@ mod tests {
 
     #[test]
     fn effects_are_loud_enough_and_start_and_end_silent() {
-        for samples in [boom(), crumble(), thud()] {
-            let peak = samples.iter().fold(0f32, |peak, sample| peak.max(sample.abs()));
-            assert!((0.2..=1.0).contains(&peak), "peak is {peak}");
-            assert!(samples[0].abs() < 0.01 && samples.last().unwrap().abs() < 0.01);
+        for effect in Effect::ALL {
+            for samples in effect.variants() {
+                let peak = samples.iter().fold(0f32, |peak, sample| peak.max(sample.abs()));
+                assert!((0.2..=1.0).contains(&peak), "the peak of {effect:?} is {peak}");
+                assert!(samples[0].abs() < 0.01 && samples.last().unwrap().abs() < 0.01, "{effect:?}");
+            }
         }
     }
 
@@ -309,7 +578,7 @@ mod tests {
     fn reversing_plays_the_same_samples_back_to_the_beginning() {
         let samples: Arc<[f32]> = (0..5000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
         let voice = Voice { samples, position: 0, gains: [1.0, 0.5], played: 1_000_000, reversed: false, in_menu: false };
-        let mut mixer = Mixer { voices: vec![voice], backwards: false, volume: 1.0, paused: false, presence: 1.0 };
+        let mut mixer = Mixer::new(vec![voice], Vec::new());
         let forwards: Vec<_> = (0..3000).map(|_| mixer.next()).collect();
         mixer.backwards = true;
         mixer.next(); // sample 3000, the turning point
@@ -331,8 +600,8 @@ mod tests {
             reversed: false,
             in_menu,
         };
-        let mut mixer =
-            Mixer { voices: vec![voice(false)], backwards: false, volume: 1.0, paused: true, presence: 1.0 };
+        let mut mixer = Mixer::new(vec![voice(false)], Vec::new());
+        mixer.paused = true;
         let loud = (0.5 * VOLUME).tanh();
         let fading: Vec<_> = (0..2000).map(|_| mixer.next()[0]).collect();
         assert!(fading[0] > loud * 0.9 && fading.is_sorted_by(|a, b| a >= b) && fading[1999] == 0.0);
@@ -345,6 +614,36 @@ mod tests {
         let last = (0..2000).map(|_| mixer.next()[0]).last();
         assert_eq!(last, Some(loud));
         assert_eq!(mixer.voices[0].position, position + 2000);
+    }
+
+    #[test]
+    fn wind_and_water_repeat_without_a_click_and_run_backwards() {
+        for samples in [wind(), lapping()] {
+            let loudness = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+            assert!((0.03..0.15).contains(&loudness), "{loudness}");
+            let jump = |i: usize| (samples[(i + 1) % samples.len()] - samples[i]).abs();
+            let usual = (0..samples.len() - 1).map(jump).fold(0.0, f32::max);
+            assert!(jump(samples.len() - 1) <= usual);
+
+            let mut sound = Loop::new(samples);
+            (sound.gains, sound.targets) = ([1.0; 2], [1.0; 2]);
+            sound.position = sound.samples.len() - 100; // across the end
+            let forwards: Vec<_> = (0..500).map(|_| sound.next(false)).collect();
+            let mut backwards: Vec<_> = (0..499).map(|_| sound.next(true)).collect();
+            backwards.reverse();
+            assert_eq!(forwards[..499], backwards);
+        }
+    }
+
+    #[test]
+    fn sounds_are_dull_under_water() {
+        let hiss: Arc<[f32]> = (0..40_000).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let voice = Voice { samples: hiss, position: 0, gains: [1.0; 2], played: 1_000_000, reversed: false, in_menu: false };
+        let mut mixer = Mixer::new(vec![voice], Vec::new());
+        let before = mixer.next()[0].abs();
+        mixer.under_water = true;
+        let after = (0..10_000).map(|_| mixer.next()[0].abs()).last().unwrap();
+        assert!(before > 0.2 && after < before / 10.0, "{before} {after}");
     }
 
     #[test]
