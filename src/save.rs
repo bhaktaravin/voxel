@@ -70,13 +70,16 @@ impl Save {
     }
 }
 
-/// Where everything is stored: `~/.local/share/voxel` on Linux, or `saves` in the current
-/// folder if there is no home folder to be found.
+/// Where everything is stored: `~/.local/share/voxel` on Linux, `%APPDATA%\voxel` on Windows,
+/// or `saves` in the current folder if there is no home folder to be found.
 pub fn folder() -> PathBuf {
     let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
-        .map_or_else(|| PathBuf::from("saves"), |data| data.join("voxel"))
+    let data = if cfg!(windows) {
+        absolute("APPDATA")
+    } else {
+        absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
+    };
+    data.map_or_else(|| PathBuf::from("saves"), |data| data.join("voxel"))
 }
 
 /// Where the save for a seed lives.

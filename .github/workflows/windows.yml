@@ -1,0 +1,41 @@
+# Tests and builds the game on Windows, and plays it for a moment. Only keeps the result with the
+# run and publishes nothing.
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
+
+  build:
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: packaging/package-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voxel-windows
+          path: dist/*.zip
+          if-no-files-found: error
+      - name: Play with DirectX 12
+        run: packaging/try-windows.ps1 -Game (Get-Item dist/*/voxel.exe).FullName -Backend dx12 -Out "$PWD/pictures/dx12"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures

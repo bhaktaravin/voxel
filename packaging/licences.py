@@ -5,7 +5,7 @@ import pathlib
 import subprocess
 import sys
 
-TARGET = "x86_64-unknown-linux-gnu"
+TARGET = sys.argv[1] if len(sys.argv) > 1 else "x86_64-unknown-linux-gnu"
 NAMES = ("license", "licence", "copying", "copyright", "notice", "unlicense")
 
 metadata = json.loads(subprocess.check_output(

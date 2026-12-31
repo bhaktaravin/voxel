@@ -11,6 +11,8 @@ use std::{
 };
 
 const ISSUES: &str = "https://github.com/bhaktaravin/voxel/issues";
+/// The variable with the path of the player's home folder.
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 /// Technical details longer than this are cut off.
 const MAX_DETAILS: usize = 600;
 
@@ -47,6 +49,14 @@ pub fn because<E: std::fmt::Display>(kind: fn(String) -> Trouble) -> impl Fn(E) 
 impl Trouble {
     fn explanation(&self) -> &'static str {
         match self {
+            Self::NoGraphics(_) | Self::WeakGraphics(_) if cfg!(windows) => {
+                "voxel can't start because it found no graphics driver that can do everything it needs.\n\
+                 \n\
+                 What you can try:\n\
+                 - Open Windows Update, install all updates, and restart the computer.\n\
+                 - Install the newest driver from the maker of your graphics card: NVIDIA, AMD or Intel.\n\
+                 Very old graphics cards may not work at all."
+            }
             Self::NoScreen(_) => {
                 "voxel can't start because it found no desktop to open its window on.\n\
                  \n\
@@ -137,6 +147,11 @@ impl Trouble {
             return;
         }
         let message = self.message();
+        #[cfg(windows)]
+        message_box(&message);
+        if cfg!(windows) {
+            return;
+        }
         let ways: [(&str, &[&str]); 3] = [
             ("zenity", &["--error", "--title=voxel", "--no-markup", "--width=600", "--text"]),
             ("kdialog", &["--title", "voxel", "--error"]),
@@ -157,9 +172,25 @@ impl Trouble {
     }
 }
 
+/// Shows a message in a window of its own, and waits until it is closed.
+#[cfg(windows)]
+fn message_box(message: &str) {
+    use std::{ffi::c_void, ptr::null_mut};
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    const ERROR_IN_FRONT: u32 = 0x10 | 0x1_0000;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(message), wide("voxel"));
+    // SAFETY: both texts end with a zero and live until the window is closed.
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), ERROR_IN_FRONT) };
+}
+
 /// Leaves out the path of the player's home folder, which usually contains their name.
 fn without_home(text: &str) -> String {
-    match env::var("HOME") {
+    match env::var(HOME) {
         Ok(home) if home.len() > 1 => text.replace(&home, "~"),
         _ => text.to_string(),
     }
@@ -177,6 +208,9 @@ pub fn warn_slow() {
 
 /// One line about the game and the computer, without anything personal.
 fn system() -> String {
+    if cfg!(windows) {
+        return format!("voxel {}, Windows", env!("CARGO_PKG_VERSION"));
+    }
     let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
     let name = release.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="));
     let name = name.map_or(env::consts::OS, |name| name.trim_matches('"'));
@@ -232,7 +266,7 @@ mod tests {
                 assert!(message.contains(part), "{message}");
             }
             assert!(!message.contains("  "), "{message}");
-            if let Ok(home) = env::var("HOME") {
+            if let Ok(home) = env::var(HOME) {
                 assert!(!kind(format!("error in {home}/voxel")).message().contains(&home));
             }
             assert!(kind("é".repeat(5000)).message().len() < 2500);

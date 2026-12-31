@@ -1,0 +1,17 @@
+voxel - a small block-building game in which you can rewind time
+
+To play, unpack the whole zip file first, then double-click voxel.exe.
+
+Windows may say that it protected your PC, because it doesn't know who made
+the game. Click "More info", then "Run anyway".
+
+Click the window to begin. Esc opens the menu, which lists all the controls.
+
+You need 64-bit Windows 10 or 11 and an up-to-date graphics driver.
+
+Your worlds are kept in a folder of their own, not in this one. To find it,
+press the Windows key and R together, and enter %APPDATA%\voxel
+
+To update, replace this folder with a newer one. To uninstall, delete it.
+
+Source code: https://github.com/bhaktaravin/voxel

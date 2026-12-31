@@ -116,8 +116,9 @@ impl Renderer {
         let size = window.inner_size();
 
         // --- Instance / surface / adapter / device: the standard wgpu boilerplate ---
+        // The variable WGPU_BACKEND can choose between vulkan, dx12 and gl, if one doesn't work.
         let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)));
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display)));
         let surface = instance.create_surface(window).map_err(because(Trouble::NoGraphics))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {

@@ -640,9 +640,30 @@ fn open_output(mixer: Arc<Mutex<Mixer>>) -> Result<Box<dyn Any>, String> {
     Ok(Box::new((stream, client)))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Starts playing the mixer through the speakers that Windows has set as the usual ones. Windows
+/// converts the sound if they need another format.
+#[cfg(windows)]
+fn open_output(mixer: Arc<Mutex<Mixer>>) -> Result<Box<dyn Any>, String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let speakers = cpal::default_host().default_output_device().ok_or("found no speakers")?;
+    let config = cpal::StreamConfig { channels: 2, sample_rate: SAMPLE_RATE, buffer_size: cpal::BufferSize::Default };
+    let fill = move |buffer: &mut [f32], _: &cpal::OutputCallbackInfo| {
+        let mut mixer = mixer.lock().unwrap();
+        for frame in buffer.chunks_exact_mut(2) {
+            frame.copy_from_slice(&mixer.next());
+        }
+    };
+    let stream = speakers
+        .build_output_stream(config, fill, |error| log::warn!("Sound: {error}"), None)
+        .map_err(|error| error.to_string())?;
+    stream.play().map_err(|error| error.to_string())?;
+    Ok(Box::new(stream))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn open_output(_mixer: Arc<Mutex<Mixer>>) -> Result<Box<dyn Any>, String> {
-    Err("only supported on Linux so far".to_string())
+    Err("only supported on Linux and Windows so far".to_string())
 }
 
 #[cfg(test)]

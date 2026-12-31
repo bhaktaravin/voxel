@@ -1,3 +1,6 @@
+// The download for Windows shouldn't open a black text window beside the game.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod blocklight;
 mod camera;
 mod caves;
