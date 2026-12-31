@@ -15,3 +15,6 @@ winit = "0.30.13"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pulseaudio = "0.3.2"
+
+[profile.release]
+strip = true # makes the download smaller
