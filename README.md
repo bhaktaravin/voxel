@@ -3,7 +3,7 @@
 A small block-building game written from scratch in Rust, with an endless world,
 explosions, and a key that rewinds time.
 
-![A flight through a cave, a time bubble healing one of two craters, a sunset, and everything rewinding](docs/tour.webp)
+![Torches light a cave full of crystals, the sun sets over a lake, an explosion throws sheep and its crater floods, then it all rewinds](docs/tour.webp)
 
 ## Features
 
