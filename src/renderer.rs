@@ -11,6 +11,7 @@ use crate::{
     hotbar,
     mesh::{ChunkMesh, Mesh, Vertex},
     textures,
+    trouble::{Trouble, because},
     ui::UiVertex,
     world::ChunkPos,
 };
@@ -100,16 +101,18 @@ pub struct Renderer {
     /// The water in each chunk that has any.
     water: HashMap<ChunkPos, MeshBuffers>,
     moving: Option<MeshBuffers>,
+    /// Whether the processor does all the drawing, for lack of a graphics driver.
+    pub is_slow: bool,
 }
 
 impl Renderer {
-    pub async fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Self {
+    pub async fn new(window: Arc<Window>, display: OwnedDisplayHandle) -> Result<Self, Trouble> {
         let size = window.inner_size();
 
         // --- Instance / surface / adapter / device: the standard wgpu boilerplate ---
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)));
-        let surface = instance.create_surface(window).expect("create surface");
+        let surface = instance.create_surface(window).map_err(because(Trouble::NoGraphics))?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -118,18 +121,21 @@ impl Renderer {
                 apply_limit_buckets: false,
             })
             .await
-            .expect("no suitable GPU adapter");
-        log::info!("Using adapter: {:?}", adapter.get_info());
+            .map_err(because(Trouble::NoGraphics))?;
+        let info = adapter.get_info();
+        log::info!("Using adapter: {info:?}");
+        // Says what the driver is, for the report.
+        let weak = |error: String| Trouble::WeakGraphics(format!("{} {}, {:?}: {error}", info.name, info.driver_info, info.backend));
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor::default())
             .await
-            .expect("request device");
+            .map_err(|error| weak(error.to_string()))?;
 
         // Prefer an sRGB surface format so colors look right without manual gamma.
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .expect("surface not supported by adapter");
+            .ok_or_else(|| weak("can't draw in windows".to_string()))?;
         let caps = surface.get_capabilities(&adapter);
         if let Some(srgb) = caps.formats.iter().find(|f| **f == f.add_srgb_suffix()) {
             config.format = *srgb;
@@ -414,7 +420,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
-        Self {
+        Ok(Self {
             surface,
             device,
             queue,
@@ -432,7 +438,8 @@ impl Renderer {
             chunks: HashMap::new(),
             water: HashMap::new(),
             moving: None,
-        }
+            is_slow: info.device_type == wgpu::DeviceType::Cpu,
+        })
     }
 
     /// Uploads a chunk's mesh, replacing any earlier one at the same position.

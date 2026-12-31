@@ -25,6 +25,7 @@ mod terrain;
 mod textures;
 mod timber;
 mod trees;
+mod trouble;
 mod ui;
 mod chunk; 
 mod water;
@@ -32,7 +33,7 @@ mod world;
 mod worlds;
 
 
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use std::{collections::HashSet, path::PathBuf, process::ExitCode, sync::Arc, time::{Duration, Instant}};
 
 use blocklight::light_near;
 use camera::Camera;
@@ -55,6 +56,7 @@ use sheep::Flock;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
 use timber::{Crash, Timber};
+use trouble::{Trouble, because};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
 use winit::{
     application::ApplicationHandler,
@@ -210,6 +212,8 @@ struct State {
 #[derive(Default)]
 struct App {
     state: Option<State>,
+    /// Why the game couldn't start.
+    trouble: Option<Trouble>,
 }
 
 impl ApplicationHandler for App {
@@ -218,17 +222,13 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        let window = Arc::new(
-            event_loop
-                .create_window(Window::default_attributes().with_title("voxel"))
-                .expect("create window"),
-        );
-        let renderer =
-            pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
-
-        let settings = Settings::load(&settings_path());
-        let seed = worlds::last_played(&save::folder());
-        self.state = Some(enter_world(seed, window, renderer, Sound::new(), settings));
+        match start(event_loop) {
+            Ok(state) => self.state = Some(state),
+            Err(trouble) => {
+                self.trouble = Some(trouble);
+                event_loop.exit();
+            }
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -688,6 +688,19 @@ fn upload_chunk(renderer: &mut Renderer, world: &World, pos: ChunkPos) {
     if let Some(chunk) = world.chunk(pos) {
         renderer.set_chunk_mesh(pos, &mesh::chunk_mesh(world, pos, chunk));
     }
+}
+
+/// Opens the window and the world you were in last.
+fn start(event_loop: &ActiveEventLoop) -> Result<State, Trouble> {
+    let attributes = Window::default_attributes().with_title("voxel");
+    let window = Arc::new(event_loop.create_window(attributes).map_err(because(Trouble::NoWindow))?);
+    let renderer = pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()))?;
+    if renderer.is_slow {
+        trouble::warn_slow();
+    }
+    let settings = Settings::load(&settings_path());
+    let seed = worlds::last_played(&save::folder());
+    Ok(enter_world(seed, window, renderer, Sound::new(), settings))
 }
 
 /// Changes blocks on behalf of the player. Torches whose block is taken away fall off. `items`
@@ -1187,13 +1200,21 @@ fn set_mouse_grab(state: &mut State, grab: bool) {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,voxel=info")).init();
-    let event_loop = EventLoop::new().expect("create event loop");
+    let result = trouble::catch(play);
+    let Err(trouble) = result else { return ExitCode::SUCCESS };
+    trouble.print();
+    trouble.show();
+    ExitCode::FAILURE
+}
+
+fn play() -> Result<(), Trouble> {
+    let event_loop = EventLoop::new().map_err(|error| trouble::from_words(Trouble::NoScreen, error.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::default();
-    event_loop.run_app(&mut app).expect("run app");
+    event_loop.run_app(&mut app).map_err(because(Trouble::LostScreen))?;
     // The sound library reports it as an error when the connection is closed on purpose.
     log::set_max_level(log::LevelFilter::Off);
-    drop(app);
+    app.trouble.take().map_or(Ok(()), Err)
 }

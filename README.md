@@ -136,6 +136,7 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `ui.rs`, `font.rs`, `menu.rs` | Drawing flat shapes and text, and the menu |
+| `trouble.rs` | Explains what is wrong when the game can't start or has to stop |
 | `settings.rs` | Stores what you choose in the menu |
 | `worlds.rs` | Finds, names and makes worlds |
 | `player.rs` | Movement and collision |
