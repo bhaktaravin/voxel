@@ -28,6 +28,7 @@ mod ui;
 mod chunk; 
 mod water;
 mod world;
+mod worlds;
 
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::{Duration, Instant}};
@@ -63,9 +64,6 @@ use winit::{
 
 /// Time to spend on loading chunks each frame. Once it is used up, the rest waits.
 const LOADING_BUDGET: Duration = Duration::from_millis(4);
-
-/// Change this for a different landscape.
-const SEED: u32 = 1;
 
 /// How far away blocks can be broken and placed.
 const REACH: f32 = 8.0;
@@ -138,6 +136,10 @@ struct Bubble {
 
 /// Everything that exists once the window is open.
 struct State {
+    /// Decides the landscape, and which files belong to this world.
+    seed: u32,
+    /// The world to go to before the next frame.
+    next_world: Option<u32>,
     window: Arc<Window>,
     renderer: Renderer,
     camera: Camera,
@@ -221,62 +223,9 @@ impl ApplicationHandler for App {
         let renderer =
             pollster::block_on(Renderer::new(window.clone(), event_loop.owned_display_handle()));
 
-        let (save, history) = open_save();
-        let mut world = World::new(SEED, history.past().collect());
-        let session = Session::load(&session::path_beside(&save::path_for_seed(SEED)));
-        let player = match &session {
-            Some(session) => return_player(&mut world, session),
-            None => Player::new(spawn_point(&mut world)),
-        };
-        let mut camera = Camera::new(player.eye(), renderer.aspect());
-        if let Some(session) = &session {
-            camera.turn_to(session.yaw, session.pitch);
-        }
         let settings = Settings::load(&settings_path());
-        self.state = Some(State {
-            window,
-            renderer,
-            camera,
-            player,
-            world,
-            loader: ChunkLoader::new(settings.view_distance),
-            save,
-            history,
-            explosions: Vec::new(),
-            pouring: Vec::new(),
-            pending_water: 0.0,
-            water_time: 0.0,
-            debris: Debris::default(),
-            flock: Flock::default(),
-            sound: Sound::new(),
-            footsteps: Footsteps::default(),
-            water_search: 0.0,
-            water_near: (0.0, Vec3::ZERO),
-            next_pour: 0.0,
-            flash: (Vec3::ZERO, 0.0),
-            travel_time: 0.0,
-            pending_edits: 1.0,
-            next_travel_sound: 0.0,
-            debris_queue: None,
-            greyness: 0.0,
-            eye_daylight: 1.0,
-            bubble: None,
-            bubble_shape: (Vec3::ZERO, 0.0),
-            time_of_day: session
-                .map_or(START_TIME * DAY_LENGTH, |session| session.time_of_day.rem_euclid(DAY_LENGTH)),
-            selected: session.map_or(0, |session| session.slot.min(hotbar::BLOCKS.len() - 1)),
-            unlimited: session.is_some_and(|session| session.unlimited),
-            stored_session: session,
-            session_age: 0.0,
-            settings,
-            stored_settings: settings,
-            menu: None,
-            cursor: (0, 0),
-            keys_down: HashSet::new(),
-            mouse_grabbed: false,
-            last_frame: Instant::now(),
-        });
-        self.state.iter_mut().for_each(apply_settings);
+        let seed = worlds::last_played(&save::folder());
+        self.state = Some(enter_world(seed, window, renderer, Sound::new(), settings));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -404,10 +353,94 @@ impl ApplicationHandler for App {
 
     // Render continuously: ask for the next frame as soon as this batch of events is done.
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+        if let Some(seed) = self.state.as_mut().and_then(|state| state.next_world.take()) {
+            self.state = self.state.take().map(|state| change_world(state, seed));
+        }
         if let Some(state) = &self.state {
             state.window.request_redraw();
         }
     }
+}
+
+/// Loads a world and puts the player where they left it, or at its start.
+fn enter_world(seed: u32, window: Arc<Window>, renderer: Renderer, sound: Sound, settings: Settings) -> State {
+    let (save, history) = open_save(seed);
+    let mut world = World::new(seed, history.past().collect());
+    let session = Session::load(&session::path_beside(&save::path_for_seed(seed)));
+    let player = match &session {
+        Some(session) => return_player(&mut world, session),
+        None => Player::new(spawn_point(&mut world)),
+    };
+    let mut camera = Camera::new(player.eye(), renderer.aspect());
+    if let Some(session) = &session {
+        camera.turn_to(session.yaw, session.pitch);
+    }
+    let mut state = State {
+        seed,
+        next_world: None,
+        window,
+        renderer,
+        camera,
+        player,
+        world,
+        loader: ChunkLoader::new(settings.view_distance),
+        save,
+        history,
+        explosions: Vec::new(),
+        pouring: Vec::new(),
+        pending_water: 0.0,
+        water_time: 0.0,
+        debris: Debris::default(),
+        flock: Flock::default(),
+        sound,
+        footsteps: Footsteps::default(),
+        water_search: 0.0,
+        water_near: (0.0, Vec3::ZERO),
+        next_pour: 0.0,
+        flash: (Vec3::ZERO, 0.0),
+        travel_time: 0.0,
+        pending_edits: 1.0,
+        next_travel_sound: 0.0,
+        debris_queue: None,
+        greyness: 0.0,
+        eye_daylight: 1.0,
+        bubble: None,
+        bubble_shape: (Vec3::ZERO, 0.0),
+        time_of_day: session
+            .map_or(START_TIME * DAY_LENGTH, |session| session.time_of_day.rem_euclid(DAY_LENGTH)),
+        selected: session.map_or(0, |session| session.slot.min(hotbar::BLOCKS.len() - 1)),
+        unlimited: session.is_some_and(|session| session.unlimited),
+        stored_session: session,
+        session_age: 0.0,
+        settings,
+        stored_settings: settings,
+        menu: None,
+        cursor: (0, 0),
+        keys_down: HashSet::new(),
+        mouse_grabbed: false,
+        last_frame: Instant::now(),
+    };
+    apply_settings(&mut state);
+    if state.save.is_some() {
+        if let Err(error) = worlds::store_last_played(&save::folder(), seed) {
+            log::error!("Couldn't store which world you are in: {error}");
+        }
+    }
+    state
+}
+
+/// Leaves the current world for another one. Everything about it is made anew, so that nothing
+/// is left of the old one.
+fn change_world(mut state: State, seed: u32) -> State {
+    store_session(&mut state);
+    store_settings(&mut state);
+    let State { window, mut renderer, sound, settings, .. } = state;
+    renderer.keep_chunks(|_| false);
+    renderer.set_moving_mesh(&Default::default());
+    sound.clear();
+    let mut state = enter_world(seed, window, renderer, sound, settings);
+    close_menu(&mut state); // straight into the game
+    state
 }
 
 /// Everything that happens in the world in one frame, except drawing it.
@@ -488,7 +521,11 @@ fn open_menu(state: &mut State) {
     set_mouse_grab(state, false);
     state.keys_down.clear(); // they may be released before the game goes on
     state.sound.set_paused(true);
-    state.menu = Some(Menu::new());
+    let mut worlds = worlds::list(&save::folder());
+    if !worlds.contains(&state.seed) {
+        worlds.push(state.seed); // it couldn't be saved
+    }
+    state.menu = Some(Menu::new(worlds, state.seed));
     store_session(state);
 }
 
@@ -511,6 +548,9 @@ fn use_menu(state: &mut State, event_loop: &ActiveEventLoop, input: impl FnOnce(
     match action {
         Some(Action::Resume) => close_menu(state),
         Some(Action::Quit) => event_loop.exit(),
+        Some(Action::Play(seed)) if seed == state.seed => close_menu(state),
+        Some(Action::Play(seed)) => state.next_world = Some(seed),
+        Some(Action::NewWorld) => state.next_world = Some(worlds::new_seed(&worlds::list(&save::folder()))),
         None => {}
     }
 }
@@ -540,12 +580,12 @@ fn store_settings(state: &mut State) {
 
 /// Next to the saves.
 fn settings_path() -> PathBuf {
-    save::path_for_seed(SEED).with_file_name("settings.txt")
+    save::folder().join("settings.txt")
 }
 
 /// Opens the save file and returns the history of earlier runs.
-fn open_save() -> (Option<Save>, History) {
-    let path = save::path_for_seed(SEED);
+fn open_save(seed: u32) -> (Option<Save>, History) {
+    let path = save::path_for_seed(seed);
     match Save::open(&path) {
         Ok((save, events)) => {
             let history = History::from_events(&events);
@@ -571,7 +611,7 @@ fn load_chunks(state: &mut State) {
             Step::Loaded => {}
             Step::Draw(pos) => {
                 upload_chunk(&mut state.renderer, &state.world, pos);
-                state.flock.populate(&state.world, SEED, pos);
+                state.flock.populate(&state.world, state.seed, pos);
             }
             Step::Done => break,
         }
@@ -627,7 +667,7 @@ fn store_session(state: &mut State) {
     if state.save.is_none() || state.stored_session == Some(session) {
         return;
     }
-    let path = session::path_beside(&save::path_for_seed(SEED));
+    let path = session::path_beside(&save::path_for_seed(state.seed));
     match session.store(&path) {
         Ok(()) => state.stored_session = Some(session),
         Err(error) => log::error!("Couldn't store your position in {}: {error}", path.display()),

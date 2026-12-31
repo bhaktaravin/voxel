@@ -29,6 +29,7 @@ explosions, and a key that rewinds time.
   rewinding takes back what you collected. Press C to build without limits instead.
 - **Sounds** of wind, lapping water, footsteps, splashes and sheep, which play backwards when
   time does.
+- **As many worlds as you like**, each with its own landscape. Press Esc and choose Worlds.
 - **Day and night**, with sunsets, stars and a moon.
 - **Walking and flying**, with gravity and collision.
 - **Automatic saving** of every change, your place in the timeline, and where you are.
@@ -81,12 +82,16 @@ If you change something after rewinding, that starts a new timeline and the old 
 gone. Using a time bubble counts as a change too, so R can rewind it.
 A bubble can't put back a block you collected and have already used elsewhere.
 
-## Your world
+## Your worlds
+
+The Worlds page of the menu lists all worlds and makes new ones. The game starts in the one you
+played last.
 
 Changes are saved as you make them to `~/.local/share/voxel/seed-<seed>.txt`, or under
 `$XDG_DATA_HOME` if that is set. It is a plain text file with one change per line. Where
 you are, the time of day and the selected block are kept next to it in `seed-<seed>-player.txt`.
-Delete both to start over with an untouched world.
+The menu shows the seed of each world. Worlds can't be deleted in the menu: close the game and
+delete both files. To play the landscape of a certain seed, make an empty file with its name.
 
 Only your changes are stored, not the land itself. After changing the terrain, cave
 or tree settings, existing buildings may end up buried or floating.
@@ -94,11 +99,11 @@ or tree settings, existing buildings may end up buried or floating.
 ## Settings
 
 Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept in
-`settings.txt` next to your world. The rest are constants at the top of the source files:
+`settings.txt` next to your worlds. The rest are constants at the top of the source files:
 
 | Setting | Where |
 |---|---|
-| World seed (`SEED`), reach | `src/main.rs` |
+| How far you can reach | `src/main.rs` |
 | Walking and flying speed, gravity, jump strength | `src/player.rs` |
 | How many sheep there are | `src/sheep.rs` |
 | Height of plains, mountains and water | `src/terrain.rs` |
@@ -124,6 +129,7 @@ Mouse sensitivity, view distance and volume are in the menu (Esc), and are kept 
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `ui.rs`, `font.rs`, `menu.rs` | Drawing flat shapes and text, and the menu |
 | `settings.rs` | Stores what you choose in the menu |
+| `worlds.rs` | Finds, names and makes worlds |
 | `player.rs` | Movement and collision |
 | `sheep.rs` | What sheep do, and their way back in time |
 | `inventory.rs` | Counts the blocks you have |

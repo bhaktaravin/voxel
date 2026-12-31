@@ -64,14 +64,18 @@ impl Save {
     }
 }
 
-/// Where the save for a seed lives: `~/.local/share/voxel` on Linux, or `saves` in the
-/// current folder if there is no home folder to be found.
-pub fn path_for_seed(seed: u32) -> PathBuf {
+/// Where everything is stored: `~/.local/share/voxel` on Linux, or `saves` in the current
+/// folder if there is no home folder to be found.
+pub fn folder() -> PathBuf {
     let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    let folder = absolute("XDG_DATA_HOME")
+    absolute("XDG_DATA_HOME")
         .or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
-        .map_or_else(|| PathBuf::from("saves"), |data| data.join("voxel"));
-    folder.join(format!("seed-{seed}.txt"))
+        .map_or_else(|| PathBuf::from("saves"), |data| data.join("voxel"))
+}
+
+/// Where the save for a seed lives.
+pub fn path_for_seed(seed: u32) -> PathBuf {
+    folder().join(format!("seed-{seed}.txt"))
 }
 
 /// Writes a whole file. Goes through a second one, so that a crash halfway leaves the old one

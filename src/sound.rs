@@ -292,6 +292,13 @@ impl Sound {
         }
     }
 
+    /// Cuts off everything that is playing, except the wind and the water.
+    pub fn clear(&self) {
+        let mut mixer = self.mixer.lock().unwrap();
+        mixer.voices.clear();
+        mixer.backwards = false;
+    }
+
     /// `volume` is in percent.
     pub fn set_volume(&self, volume: i32) {
         // Squared, because ears hear small differences better in quiet sounds.
