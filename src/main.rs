@@ -15,6 +15,7 @@ mod renderer;
 mod skylight;
 mod save;
 mod session;
+mod sheep;
 mod sound;
 mod terrain;
 mod textures;
@@ -40,6 +41,7 @@ use player::Player;
 use renderer::{Renderer, View};
 use save::Save;
 use session::Session;
+use sheep::Flock;
 use skylight::daylight_at;
 use sound::{Effect, Sound};
 use world::{ChunkPos, World, chunk_at, is_valid_height};
@@ -141,6 +143,7 @@ struct State {
     pending_water: f32,
     water_time: f32,
     debris: Debris,
+    flock: Flock,
     sound: Sound,
     /// Where the last explosion was, and the seconds of light left from it.
     flash: (Vec3, f32),
@@ -219,6 +222,7 @@ impl ApplicationHandler for App {
             pending_water: 0.0,
             water_time: 0.0,
             debris: Debris::default(),
+            flock: Flock::default(),
             sound: Sound::new(),
             flash: (Vec3::ZERO, 0.0),
             travel_time: 0.0,
@@ -298,6 +302,14 @@ impl ApplicationHandler for App {
                 update_bubble(state, dt);
                 update_explosions(state, dt);
                 pour_water(state, dt);
+                let edits = state.history.past().len();
+                // Also when nothing can go back any further, or they would start and stop.
+                if state.keys_down.contains(&KeyCode::KeyR) && !state.keys_down.contains(&KeyCode::KeyT) {
+                    state.flock.rewind(dt, edits);
+                } else {
+                    let bubble = state.bubble.is_some().then(|| (state.bubble_shape.0, bubble_radius(state)));
+                    state.flock.live(&state.world, dt, edits, bubble);
+                }
                 state.debris.update(if backwards { -dt } else { dt });
                 state.sound.set_backwards(backwards);
                 let travelling = state.travel_time > 0.0;
@@ -318,12 +330,17 @@ impl ApplicationHandler for App {
                 if state.session_age >= SESSION_INTERVAL {
                     store_session(state);
                 }
-                let (vertices, indices) = state.debris.mesh(|pos| {
+                // `dark` works out the daylight where the sky isn't right above.
+                let light = |pos: Vec3, dark: fn(&World, IVec3) -> f32| {
                     let block = pos.floor().as_ivec3();
-                    let under_the_sky = state.world.height(block.x, block.z).is_none_or(|height| block.y >= height as i32);
-                    (if under_the_sky { 1.0 } else { 0.3 }, light_near(&state.world, block))
-                });
-                state.renderer.set_debris_mesh(&vertices, &indices);
+                    let height = state.world.height(block.x, block.z);
+                    let under_the_sky = height.is_none_or(|height| block.y >= height as i32);
+                    let daylight = if under_the_sky { 1.0 } else { dark(&state.world, block) };
+                    (daylight, light_near(&state.world, block))
+                };
+                let mut moving = state.debris.mesh(|pos| light(pos, |_, _| 0.3)); // there can be a lot of it
+                state.flock.mesh(&mut moving, |pos| light(pos, daylight_at));
+                state.renderer.set_moving_mesh(&moving);
                 state.flash.1 = (state.flash.1 - dt).max(0.0);
                 load_chunks(state);
                 state.camera.position = state.player.eye();
@@ -341,11 +358,7 @@ impl ApplicationHandler for App {
                     water_time: state.water_time,
                     under_water: state.world.is_under_water(state.camera.position),
                     flash: (state.flash.0, state.flash.1 / FLASH_TIME),
-                    // Grows quickly at first, then settles.
-                    bubble: (
-                        state.bubble_shape.0,
-                        BUBBLE_RADIUS * (1.0 - (1.0 - state.bubble_shape.1).powi(3)),
-                    ),
+                    bubble: (state.bubble_shape.0, bubble_radius(state)),
                 });
             }
             _ => {}
@@ -399,11 +412,15 @@ fn load_chunks(state: &mut State) {
     let feet = state.player.feet.floor().as_ivec3();
     if state.loader.move_to(&mut state.world, chunk_at(feet.x, feet.z)) {
         state.renderer.keep_chunks(|pos| state.loader.is_drawn(pos));
+        state.flock.drop_unloaded(&state.world);
     }
     while start.elapsed() < LOADING_BUDGET {
         match state.loader.step(&mut state.world) {
             Step::Loaded => {}
-            Step::Draw(pos) => upload_chunk(&mut state.renderer, &state.world, pos),
+            Step::Draw(pos) => {
+                upload_chunk(&mut state.renderer, &state.world, pos);
+                state.flock.populate(&state.world, SEED, pos);
+            }
             Step::Done => break,
         }
     }
@@ -501,6 +518,7 @@ fn explode(state: &mut State) {
     if let Some(hit) = state.world.raycast(state.camera.position, state.camera.forward(), BLAST_RANGE) {
         let explosion = Explosion::new(&state.world, hit.block);
         state.player.knock_back(explosion.centre, SHOCKWAVE_RANGE, SHOCKWAVE_SPEED);
+        state.flock.knock_back(explosion.centre, SHOCKWAVE_RANGE, SHOCKWAVE_SPEED);
         show_blast(state, explosion.centre);
         state.explosions.push(explosion);
         // The centre goes right away, to mark the explosion on the timeline.
@@ -578,6 +596,11 @@ fn record(state: &mut State, event: Event) {
             log::error!("Couldn't save: {error}");
         }
     }
+}
+
+/// How far the time bubble is open. Grows quickly at first, then settles.
+fn bubble_radius(state: &State) -> f32 {
+    BUBBLE_RADIUS * (1.0 - (1.0 - state.bubble_shape.1).powi(3))
 }
 
 /// Opens a time bubble where the player is looking.
@@ -708,7 +731,7 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
     let back = state.keys_down.contains(&KeyCode::KeyR);
     let forward = state.keys_down.contains(&KeyCode::KeyT);
     let travelling = match (back, forward) {
-        (true, false) => state.history.has_past(),
+        (true, false) => state.history.has_past() || state.flock.has_past(),
         (false, true) => state.history.has_future(),
         _ => false,
     };
@@ -743,7 +766,10 @@ fn travel_in_time(state: &mut State, dt: f32) -> bool {
         } else {
             state.history.redo().map(|(pos, block)| (pos, block, Event::Redo))
         };
-        let Some((pos, block, event)) = step else { break };
+        let Some((pos, block, event)) = step else {
+            state.pending_edits = 0.0; // only the sheep are still going back
+            break;
+        };
         // Undoing leaves the index just past the present, redoing just before it.
         let index = state.history.past().len() - forward as usize;
         if forward && state.history.is_blast(index) {
@@ -801,8 +827,8 @@ fn place_block(state: &mut State) {
         };
         let cost = if state.unlimited { Some(Vec::new()) } else { state.history.inventory().cost(block) };
         let Some(cost) = cost else { return };
-        // Don't place blocks inside the player. Torches aren't in the way.
-        if block.is_torch() || !state.player.overlaps(target) {
+        // Don't place blocks inside the player or a sheep. Torches aren't in the way.
+        if block.is_torch() || !(state.player.overlaps(target) || state.flock.is_in_the_way(target)) {
             state.sound.play(Effect::Place, target.as_vec3() + 0.5, &state.camera, 0.0);
             set_blocks(state, &[target], block, |_| cost.clone());
         }

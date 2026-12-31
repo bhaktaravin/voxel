@@ -15,6 +15,8 @@ explosions, and a key that rewinds time.
 - **Explosions** with flying debris, light and a shockwave that throws you back.
 - **An endless world** of plains, forests, lakes and mountains, generated from a seed as you
   explore.
+- **Sheep** that wander over the grass. They walk backwards when you rewind, for up to a
+  minute, and explosions throw them but don't hurt them.
 - **Water** you can swim in and look through. It pours into holes you make next to it.
 - **Caves** under the hills, dark except near the entrances. You carry a lantern that lights
   up what is close to you.
@@ -93,6 +95,7 @@ There is no settings menu. These are constants at the top of the source files:
 |---|---|
 | World seed (`SEED`), view distance (`VIEW_DISTANCE`), reach | `src/main.rs` |
 | Walking and flying speed, gravity, jump strength | `src/player.rs` |
+| How many sheep there are | `src/sheep.rs` |
 | Height of plains, mountains and water | `src/terrain.rs` |
 | Size and number of caves | `src/caves.rs` |
 | How common each ore is, and how deep | `src/ores.rs` |
@@ -116,6 +119,7 @@ There is no settings menu. These are constants at the top of the source files:
 | `renderer.rs`, `*.wgsl` | Drawing, with wgpu |
 | `daylight.rs`, `textures.rs`, `hotbar.rs`, `camera.rs` | The sky, block textures, hotbar and view |
 | `player.rs` | Movement and collision |
+| `sheep.rs` | What sheep do, and their way back in time |
 | `inventory.rs` | Counts the blocks you have |
 | `history.rs`, `save.rs` | The timeline of changes, and storing it |
 | `session.rs` | Stores where you are, to carry on from there |
@@ -131,6 +135,8 @@ Run the tests with `cargo test`.
 
 - Movement becomes unreliable roughly 16,000 blocks from the start, because positions are
   stored as 32-bit floats.
+- Sheep are not saved. They are back where they started the next time you play, or when you
+  return from far away.
 - Water only flows into holes you make, so opening up a cave next to a lake doesn't flood it.
 - Leaves stay in the air when their tree is cut down.
 

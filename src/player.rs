@@ -84,19 +84,10 @@ impl Player {
 
     /// If blocks have appeared where the body is, lifts it to the first free spot above.
     pub fn escape_blocks(&mut self, world: &World) {
-        while self.is_inside_blocks(world) {
+        while is_inside_blocks(world, self.bounds()) {
             self.feet.y = (self.feet.y + EPSILON).floor() + 1.0;
             self.fall_velocity = 0.0;
         }
-    }
-
-    fn is_inside_blocks(&self, world: &World) -> bool {
-        let (min, max) = self.bounds();
-        let first = (min + EPSILON).floor().as_ivec3();
-        let last = (max - EPSILON).floor().as_ivec3();
-        (first.x..=last.x).any(|x| {
-            (first.y..=last.y).any(|y| (first.z..=last.z).any(|z| world.get(x, y, z).is_solid()))
-        })
     }
 
     /// WASD moves horizontally relative to `yaw`. Space jumps; when flying, Space/Shift move
@@ -153,11 +144,11 @@ impl Player {
         self.push *= slowdown;
 
         // One axis at a time, so walking into a wall at an angle slides along it.
-        let vertical = self.sweep(world, 1, motion.y);
+        let vertical = sweep(world, self.bounds(), 1, motion.y);
         self.feet.y += vertical;
         self.against_wall = false;
         for axis in [0, 2] {
-            let moved = self.sweep(world, axis, motion[axis]);
+            let moved = sweep(world, self.bounds(), axis, motion[axis]);
             self.feet[axis] += moved;
             if moved != motion[axis] {
                 self.push[axis] = 0.0; // hit a wall
@@ -176,42 +167,50 @@ impl Player {
         let half = Vec3::new(HALF_WIDTH, 0.0, HALF_WIDTH);
         (self.feet - half, self.feet + half + Vec3::Y * HEIGHT)
     }
+}
 
-    /// How much of `amount` the body can move along `axis` before touching a solid block.
-    /// Checks every layer of blocks on the way, so no speed is fast enough to skip through one.
-    fn sweep(&self, world: &World, axis: usize, amount: f32) -> f32 {
-        let (min, max) = self.bounds();
-        // Blocks the body spans; `last` is inclusive.
-        let first = (min + EPSILON).floor().as_ivec3();
-        let last = (max - EPSILON).floor().as_ivec3();
-        let layer_is_solid = |layer: i32| {
-            let (mut from, mut to) = (first, last);
-            from[axis] = layer;
-            to[axis] = layer;
-            (from.x..=to.x).any(|x| {
-                (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| world.get(x, y, z).is_solid()))
-            })
-        };
+/// Whether a body with these bounds overlaps any solid block.
+pub fn is_inside_blocks(world: &World, (min, max): (Vec3, Vec3)) -> bool {
+    let first = (min + EPSILON).floor().as_ivec3();
+    let last = (max - EPSILON).floor().as_ivec3();
+    (first.x..=last.x).any(|x| {
+        (first.y..=last.y).any(|y| (first.z..=last.z).any(|z| world.get(x, y, z).is_solid()))
+    })
+}
 
-        if amount > 0.0 {
-            let mut layer = last[axis] + 1;
-            while (layer as f32) < max[axis] + amount {
-                if layer_is_solid(layer) {
-                    return (layer as f32 - max[axis]).max(0.0);
-                }
-                layer += 1;
+/// How much of `amount` a body with these bounds can move along `axis` before touching a solid block.
+/// Checks every layer of blocks on the way, so no speed is fast enough to skip through one.
+pub fn sweep(world: &World, (min, max): (Vec3, Vec3), axis: usize, amount: f32) -> f32 {
+    // Blocks the body spans; `last` is inclusive.
+    let first = (min + EPSILON).floor().as_ivec3();
+    let last = (max - EPSILON).floor().as_ivec3();
+    let layer_is_solid = |layer: i32| {
+        let (mut from, mut to) = (first, last);
+        from[axis] = layer;
+        to[axis] = layer;
+        (from.x..=to.x).any(|x| {
+            (from.y..=to.y).any(|y| (from.z..=to.z).any(|z| world.get(x, y, z).is_solid()))
+        })
+    };
+
+    if amount > 0.0 {
+        let mut layer = last[axis] + 1;
+        while (layer as f32) < max[axis] + amount {
+            if layer_is_solid(layer) {
+                return (layer as f32 - max[axis]).max(0.0);
             }
-        } else if amount < 0.0 {
-            let mut layer = first[axis] - 1;
-            while (layer + 1) as f32 > min[axis] + amount {
-                if layer_is_solid(layer) {
-                    return ((layer + 1) as f32 - min[axis]).min(0.0);
-                }
-                layer -= 1;
-            }
+            layer += 1;
         }
-        amount
+    } else if amount < 0.0 {
+        let mut layer = first[axis] - 1;
+        while (layer + 1) as f32 > min[axis] + amount {
+            if layer_is_solid(layer) {
+                return ((layer + 1) as f32 - min[axis]).min(0.0);
+            }
+            layer -= 1;
+        }
     }
+    amount
 }
 
 #[cfg(test)]

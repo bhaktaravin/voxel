@@ -9,7 +9,7 @@ use crate::{
     camera::Camera,
     daylight::{GLOW, Sky},
     hotbar::{self, HotbarVertex},
-    mesh::{ChunkMesh, Vertex},
+    mesh::{ChunkMesh, Mesh, Vertex},
     textures,
     world::ChunkPos,
 };
@@ -96,7 +96,7 @@ pub struct Renderer {
     chunks: HashMap<ChunkPos, MeshBuffers>,
     /// The water in each chunk that has any.
     water: HashMap<ChunkPos, MeshBuffers>,
-    debris: Option<MeshBuffers>,
+    moving: Option<MeshBuffers>,
 }
 
 impl Renderer {
@@ -428,7 +428,7 @@ impl Renderer {
             texture_bind_group,
             chunks: HashMap::new(),
             water: HashMap::new(),
-            debris: None,
+            moving: None,
         }
     }
 
@@ -444,9 +444,9 @@ impl Renderer {
         }
     }
 
-    /// Replaces the mesh of everything flying through the air.
-    pub fn set_debris_mesh(&mut self, vertices: &[Vertex], indices: &[u32]) {
-        self.debris = self.upload(vertices, indices);
+    /// Replaces the mesh of everything that moves: debris and sheep.
+    pub fn set_moving_mesh(&mut self, (vertices, indices): &Mesh) {
+        self.moving = self.upload(vertices, indices);
     }
 
     /// Returns `None` if there is nothing to draw.
@@ -566,7 +566,7 @@ impl Renderer {
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             };
-            for mesh in self.chunks.values().chain(&self.debris) {
+            for mesh in self.chunks.values().chain(&self.moving) {
                 draw(&mut pass, mesh);
             }
             // After everything that can be seen through it.

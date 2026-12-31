@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Quat, Vec3};
 
 use crate::{
     blocklight::{BlockLight, Glow, Light},
@@ -149,6 +149,47 @@ pub fn add_cube(
                 uv: uv.map(|coordinate| coordinate * size.min(1.0)),
                 texture: texture as u32,
                 shade: face.shade,
+                daylight,
+                glow,
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
+/// Adds a box that can be turned any way. `low` and `high` are two opposite corners of it, before
+/// `place` puts each point where it belongs and `turn` says how it is turned.
+pub fn add_box(
+    (vertices, indices): &mut Mesh,
+    low: Vec3,
+    high: Vec3,
+    place: impl Fn(Vec3) -> Vec3,
+    turn: Quat,
+    (daylight, glow): (f32, Glow),
+    texture: impl Fn([i32; 3]) -> Texture,
+) {
+    let size = high - low;
+    for face in &FACES {
+        let [x, y, z] = face.normal;
+        // The face's width and height, to keep the texture's pixels the usual size.
+        let (width, height) = if x != 0 {
+            (size.z, size.y)
+        } else if y != 0 {
+            (size.x, size.z)
+        } else {
+            (size.x, size.y)
+        };
+        let normal = turn * Vec3::new(x as f32, y as f32, z as f32);
+        // The same as for blocks, and something in between for slanted sides.
+        let squares = normal * normal;
+        let shade = squares.x * 0.8 + squares.z * 0.7 + squares.y * if normal.y > 0.0 { 1.0 } else { 0.5 };
+        let base = vertices.len() as u32;
+        for (corner, [u, v]) in face.corners.into_iter().zip(FACE_UVS) {
+            vertices.push(Vertex {
+                position: place(low + size * Vec3::from_array(corner)).to_array(),
+                uv: [u * width.min(1.0), v * height.min(1.0)],
+                texture: texture(face.normal) as u32,
+                shade,
                 daylight,
                 glow,
             });

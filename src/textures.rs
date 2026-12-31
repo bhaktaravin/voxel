@@ -4,7 +4,7 @@
 pub const SIZE: u32 = 16;
 
 /// All textures, in the order they are stored on the GPU.
-pub const ALL: [Texture; 13] = [
+pub const ALL: [Texture; 16] = [
     Texture::Stone,
     Texture::Dirt,
     Texture::GrassTop,
@@ -18,6 +18,9 @@ pub const ALL: [Texture; 13] = [
     Texture::Iron,
     Texture::Gold,
     Texture::Crystal,
+    Texture::Wool,
+    Texture::SheepSkin,
+    Texture::SheepFace,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,6 +39,10 @@ pub enum Texture {
     Iron,
     Gold,
     Crystal,
+    Wool,
+    SheepSkin,
+    /// Only the top left corner is used, about 7 by 8 pixels.
+    SheepFace,
 }
 
 const STONE: [u8; 3] = [127, 127, 127];
@@ -51,13 +58,23 @@ const IRON: [u8; 3] = [222, 170, 136];
 const GOLD: [u8; 3] = [255, 214, 66];
 const CRYSTAL: [u8; 3] = [120, 205, 245];
 const CRYSTAL_EDGE: [u8; 3] = [235, 252, 255];
+const WOOL: [u8; 3] = [238, 234, 224];
+const SHEEP_SKIN: [u8; 3] = [186, 152, 130];
+const EYE: [u8; 3] = [24, 22, 26];
+const NOSE: [u8; 3] = [222, 150, 150];
 const TORCH_BACKGROUND: [u8; 3] = [44, 46, 54];
 const LEAVES_SHADOW: [u8; 3] = [36, 82, 26];
 
 impl Texture {
     /// The sRGB colour of a pixel. Row 0 is the top of the block.
     fn pixel(self, x: u32, y: u32) -> [u8; 3] {
-        let (color, brightness) = match self {
+        let (color, brightness) = self.color(x, y);
+        color.map(|channel| (channel as f32 * (0.75 + 0.25 * brightness)) as u8)
+    }
+
+    /// A pixel's colour at its brightest, and its brightness from 0 to 1.
+    fn color(self, x: u32, y: u32) -> ([u8; 3], f32) {
+        match self {
             // Stretched sideways into short streaks, so stone isn't just grey dirt.
             Texture::Stone => (STONE, noise(1, (x + y * 5) / 3 % SIZE, y)),
             Texture::Dirt => (DIRT, noise(2, x, y)),
@@ -91,14 +108,22 @@ impl Texture {
             Texture::Coal => ore(COAL, 11, x, y),
             Texture::Iron => ore(IRON, 12, x, y),
             Texture::Gold => ore(GOLD, 13, x, y),
+            // Curls of two by two pixels.
+            Texture::Wool => (WOOL, 0.6 * noise(15, (x + y / 2 % 2) / 2, y / 2) + 0.4 * noise(16, x, y)),
+            Texture::SheepSkin => (SHEEP_SKIN, noise(17, x, y)),
+            Texture::SheepFace => match (x, y) {
+                (_, 0..=1) => Texture::Wool.color(x, y),
+                (1 | 5, 3) => (EYE, 1.0),
+                (3, 5..=6) => (NOSE, 1.0),
+                _ => (SHEEP_SKIN, noise(17, x, y)),
+            },
             // Slanted facets with bright edges between them.
             Texture::Crystal => match (x + y * 2) % 8 {
                 0 => (CRYSTAL_EDGE, 1.0),
                 step if (x + SIZE - y) % 7 == 0 && step > 2 => (CRYSTAL_EDGE, 0.6),
                 _ => (CRYSTAL, noise(14, (x + y * 2) / 8, (x + SIZE - y) / 7)),
             },
-        };
-        color.map(|channel| (channel as f32 * (0.75 + 0.25 * brightness)) as u8)
+        }
     }
 }
 
